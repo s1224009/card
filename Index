@@ -1,0 +1,286 @@
+/**
+ * 《For. 宇辰》像素風互動慶生卡片書 — GAS 後端 API
+ * 功能：
+ * 1. 一鍵自動初始化 Google 試算表結構
+ * 2. doGet：讀取試算表文字，並自動將 Google Drive 的 GIF/照片/音檔轉為前端可直接播放的資料流
+ * 3. doPost：接收宇辰用底片相機拍下的照片，自動存入 Google Drive 並寫入紀錄
+ */
+
+// 選填：若想指定存照片的資料夾，請填入資料夾 ID；留空則會自動在雲端硬碟建立「宇辰生日卡片_現場拍照備份」資料夾
+const SAVE_FOLDER_ID = '';
+const DEFAULT_FOLDER_NAME = '宇辰生日卡片_現場拍照備份';
+
+/**
+ * 開啟試算表時，在上方選單新增專用工具列
+ */
+function onOpen() {
+  SpreadsheetApp.getUi()
+    .createMenu('🎂 生日卡片後台')
+    .addItem('1. 一鍵初始化試算表欄位', 'setupSpreadsheet')
+    .addItem('2. 測試資料讀取狀態', 'testGetOutput')
+    .addToUi();
+}
+
+/**
+ * 【初次安裝必執行】自動建立三個工作表與所有設定欄位
+ */
+function setupSpreadsheet() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+
+  // --- 1. 建立「卡片內容設定」 ---
+  let configSheet = ss.getSheetByName('卡片內容設定');
+  if (!configSheet) {
+    configSheet = ss.insertSheet('卡片內容設定');
+  } else {
+    configSheet.clear();
+  }
+
+  const configData = [
+    ['key (系統辨識碼-勿改)', '說明 (給你看的位置提示)', 'value (請在此填入文字，或貼上 Google Drive 檔案分享連結)'],
+    ['envelope_title', '信封封面稱呼', 'For. 宇辰'],
+    ['cover_photo_1', '第 0 頁：封面裝飾照 1 (Drive 連結)', ''],
+    ['cover_photo_2', '第 0 頁：封面裝飾照 2 (Drive 連結)', ''],
+    ['page1_gif', '第 1 頁：回憶動態 GIF 檔 (Drive 連結)', ''],
+    ['page1_text', '第 1 頁：打字機開場短語', '12 月 14 日，祝我們最棒的黃宇辰生日快樂！翻開這本只屬於你的像素小書吧。'],
+    ['page3_scratch_prize', '第 3 頁：銀漆刮刮樂底層獎項文字', '🎂 生日無敵兌換券：任何願望無條件實現一次！'],
+    ['page3_wheel_items', '第 3 頁：祝福轉盤選項 (請用 | 符號分隔)', '暴富爆棚|心想事成|天天開心|歐氣滿滿|健康平安|睡飽吃好'],
+    ['page3_pocket_note', '第 3 頁：秘密小口袋 VIP 票券文字', 'VIP PASS 1214：這是一張無限期有效的快樂通行證，新的一歲也要繼續閃閃發光！'],
+    ['page4_gacha_fortunes', '第 4 頁：像素扭蛋機籤詩 (可填多則，用 | 分隔)', 'SSR 生日大吉：今年所有好運都會自動向你靠攏！|SR 快樂滿格：每天都有值得大笑的小事發生！|UR 願望成真：你許下的生日願望通通都會實現！'],
+    ['page4_door_1', '第 4 頁：翻翻小門 1 (蛋糕圖示)', '秘密 1：認識你之後，生活多了超多好笑又難忘的回憶。'],
+    ['page4_door_2', '第 4 頁：翻翻小門 2 (星星圖示)', '秘密 2：謝謝你總是這麼真誠、溫暖又講義氣。'],
+    ['page4_door_3', '第 4 頁：翻翻小門 3 (愛心圖示)', '秘密 3：希望新的一歲你每天都能睡飽吃好、沒有煩惱。'],
+    ['page4_door_4', '第 4 頁：翻翻小門 4 (相機圖示)', '秘密 4：記得翻到第 6 頁，看看剛才拍下的底片顯影驚喜！'],
+    ['page6_letter', '第 6 頁：卡片主內文 (換行請在儲存格按 Alt+Enter)', '親愛的宇辰：\n\n生日快樂！轉眼間又迎來了屬於你的 12 月 14 日。\n謝謝你一直以來的陪伴與照顧，希望這張小小的像素卡片書能帶給你一點驚喜。\n\n祝你新的一歲，所有想做的事都能順利成真，每天都開開心心！'],
+    ['page7_marquee', '第 7 頁：封底電話大螢幕跑馬燈文字', '★ 黃宇辰生日快樂 ★ HAPPY BIRTHDAY 1214 ★'],
+    ['page7_audio', '第 7 頁：撥通 1214 播放的祝福音頻檔 (MP3/M4A Drive 連結)', '']
+  ];
+
+  configSheet.getRange(1, 1, configData.length, 3).setValues(configData);
+  configSheet.getRange(1, 1, 1, 3).setBackground('#ffd966').setFontWeight('bold');
+  configSheet.setFrozenRows(1);
+  configSheet.autoResizeColumns(1, 2);
+  configSheet.setColumnWidth(3, 450);
+
+  // --- 2. 建立「瀑布拉抽卡」 ---
+  let waterfallSheet = ss.getSheetByName('瀑布拉抽卡');
+  if (!waterfallSheet) {
+    waterfallSheet = ss.insertSheet('瀑布拉抽卡');
+  } else {
+    waterfallSheet.clear();
+  }
+
+  const waterfallData = [
+    ['order (順序)', 'photo_url (照片 Google Drive 分享連結)', 'back_text (點擊照片翻面後的背面文字)'],
+    [1, '', '第 1 張照片的背面故事：寫下這張照片的回憶吧！'],
+    [2, '', '第 2 張照片的背面故事：這天發生了什麼有趣的事呢？'],
+    [3, '', '第 3 張照片的背面故事：只有我們知道的小默契。'],
+    [4, '', '第 4 張照片的背面故事：每次看到這張都會忍不住笑出來。'],
+    [5, '', '第 5 張照片的背面故事：最後一張啦，繼續往後翻還有機關喔！']
+  ];
+
+  waterfallSheet.getRange(1, 1, waterfallData.length, 3).setValues(waterfallData);
+  waterfallSheet.getRange(1, 1, 1, 3).setBackground('#a4c2f4').setFontWeight('bold');
+  waterfallSheet.setFrozenRows(1);
+  waterfallSheet.setColumnWidth(2, 350);
+  waterfallSheet.setColumnWidth(3, 400);
+
+  // --- 3. 建立「拍照紀錄」 ---
+  let logSheet = ss.getSheetByName('拍照紀錄');
+  if (!logSheet) {
+    logSheet = ss.insertSheet('拍照紀錄');
+  }
+  if (logSheet.getLastRow() === 0) {
+    const logHeaders = [['拍攝時間', '照片檔名', 'Google Drive 照片連結']];
+    logSheet.getRange(1, 1, 1, 3).setValues(logHeaders);
+    logSheet.getRange(1, 1, 1, 3).setBackground('#b6d7a8').setFontWeight('bold');
+    logSheet.setFrozenRows(1);
+    logSheet.setColumnWidths(1, 3, 250);
+  }
+
+  // 若有預設空白的「工作表1」，則將其移除保持整潔
+  const defaultSheet = ss.getSheetByName('工作表1');
+  if (defaultSheet && ss.getSheets().length > 1) {
+    ss.deleteSheet(defaultSheet);
+  }
+
+  SpreadsheetApp.getActiveSpreadsheet().toast('三個工作表與欄位皆已建立完成！', '✅ 初始化成功', 5);
+}
+
+/**
+ * GET API：提供前端網頁讀取所有卡片文案與媒體素材
+ */
+function doGet(e) {
+  try {
+    const ss = SpreadsheetApp.getActiveSpreadsheet();
+
+    // 1. 讀取「卡片內容設定」
+    const configSheet = ss.getSheetByName('卡片內容設定');
+    const configRows = configSheet.getDataRange().getValues();
+    const config = {};
+
+    for (let i = 1; i < configRows.length; i++) {
+      const key = String(configRows[i][0]).trim();
+      const rawVal = String(configRows[i][2]).trim();
+      if (!key) continue;
+      config[key] = resolveMediaValue(rawVal);
+    }
+
+    // 2. 讀取「瀑布拉抽卡」
+    const waterfallSheet = ss.getSheetByName('瀑布拉抽卡');
+    const waterfallRows = waterfallSheet.getDataRange().getValues();
+    const waterfall = [];
+
+    for (let i = 1; i < waterfallRows.length; i++) {
+      const order = waterfallRows[i][0];
+      const photoUrl = String(waterfallRows[i][1]).trim();
+      const backText = String(waterfallRows[i][2]).trim();
+      waterfall.push({
+        order: order,
+        photo: resolveMediaValue(photoUrl),
+        backText: backText
+      });
+    }
+
+    // 依 order 欄位排序確保順序正確
+    waterfall.sort((a, b) => Number(a.order) - Number(b.order));
+
+    const payload = {
+      status: 'success',
+      updatedAt: new Date().toISOString(),
+      config: config,
+      waterfall: waterfall
+    };
+
+    return ContentService
+      .createTextOutput(JSON.stringify(payload))
+      .setMimeType(ContentService.MimeType.JSON);
+
+  } catch (err) {
+    return ContentService
+      .createTextOutput(JSON.stringify({
+        status: 'error',
+        message: err.toString()
+      }))
+      .setMimeType(ContentService.MimeType.JSON);
+  }
+}
+
+/**
+ * POST API：接收前端傳來的底片相機拍照 Base64，存入 Drive 並寫入試算表
+ */
+function doPost(e) {
+  try {
+    if (!e || !e.postData || !e.postData.contents) {
+      throw new Error('未收到有效的傳送資料');
+    }
+
+    const data = JSON.parse(e.postData.contents);
+    if (!data.imageBase64) {
+      throw new Error('缺少 imageBase64 照片資料');
+    }
+
+    // 解析 Data URI (例：data:image/jpeg;base64,/9j/4AAQ...)
+    let mimeType = 'image/jpeg';
+    let base64String = data.imageBase64;
+
+    if (base64String.includes(',')) {
+      const parts = base64String.split(',');
+      const mimeMatch = parts[0].match(/:(.*?);/);
+      if (mimeMatch && mimeMatch[1]) {
+        mimeType = mimeMatch[1];
+      }
+      base64String = parts[1];
+    }
+
+    const timestamp = Utilities.formatDate(new Date(), 'Asia/Taipei', 'yyyy-MM-dd_HH-mm-ss');
+    const ext = mimeType.includes('png') ? 'png' : 'jpg';
+    const fileName = `Yuchen_1214_Film_${timestamp}.${ext}`;
+
+    // 取得或自動建立目標資料夾
+    const folder = getTargetFolder();
+    const blob = Utilities.newBlob(Utilities.base64Decode(base64String), mimeType, fileName);
+    const file = folder.createFile(blob);
+
+    // 嘗試開啟連結檢視權限（若受組織網域限制則自動略過不影響存檔）
+    try {
+      file.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
+    } catch (shareErr) {
+      Logger.log('權限設定略過: ' + shareErr.toString());
+    }
+
+    const fileUrl = file.getUrl();
+
+    // 寫入「拍照紀錄」工作表
+    const ss = SpreadsheetApp.getActiveSpreadsheet();
+    const logSheet = ss.getSheetByName('拍照紀錄');
+    logSheet.appendRow([timestamp, fileName, fileUrl]);
+
+    return ContentService
+      .createTextOutput(JSON.stringify({
+        status: 'success',
+        fileName: fileName,
+        fileUrl: fileUrl
+      }))
+      .setMimeType(ContentService.MimeType.JSON);
+
+  } catch (err) {
+    return ContentService
+      .createTextOutput(JSON.stringify({
+        status: 'error',
+        message: err.toString()
+      }))
+      .setMimeType(ContentService.MimeType.JSON);
+  }
+}
+
+/**
+ * 輔助函式：自動偵測 Google Drive 分享連結並轉換為 Base64 Data URI
+ */
+function resolveMediaValue(val) {
+  if (!val) return '';
+
+  // 支援 /file/d/ID/view 或 ?id=ID 兩種常見 Drive 分享連結格式
+  const driveMatch = val.match(/\/d\/([a-zA-Z0-9_-]+)/) || val.match(/[?&]id=([a-zA-Z0-9_-]+)/);
+  if (driveMatch && driveMatch[1]) {
+    try {
+      const file = DriveApp.getFileById(driveMatch[1]);
+      const blob = file.getBlob();
+      const base64 = Utilities.base64Encode(blob.getBytes());
+      return `data:${blob.getContentType()};base64,${base64}`;
+    } catch (e) {
+      Logger.log('無法讀取 Drive 檔案 ID: ' + driveMatch[1] + ' | 錯誤: ' + e.toString());
+      return val;
+    }
+  }
+  return val;
+}
+
+/**
+ * 輔助函式：取得指定的儲存資料夾，若未設定則自動建立
+ */
+function getTargetFolder() {
+  if (SAVE_FOLDER_ID && SAVE_FOLDER_ID.trim() !== '') {
+    return DriveApp.getFolderById(SAVE_FOLDER_ID.trim());
+  }
+  const folders = DriveApp.getFoldersByName(DEFAULT_FOLDER_NAME);
+  if (folders.hasNext()) {
+    return folders.next();
+  }
+  return DriveApp.createFolder(DEFAULT_FOLDER_NAME);
+}
+
+/**
+ * 測試函式：可在編輯器直接執行，確認試算表資料是否正常讀取
+ */
+function testGetOutput() {
+  const output = doGet({});
+  const json = JSON.parse(output.getContent());
+  Logger.log('讀取狀態: ' + json.status);
+  Logger.log('設定欄位數量: ' + Object.keys(json.config || {}).length);
+  Logger.log('瀑布卡數量: ' + (json.waterfall || []).length);
+  SpreadsheetApp.getActiveSpreadsheet().toast(
+    `成功讀取 ${Object.keys(json.config).length} 項設定與 ${json.waterfall.length} 張瀑布卡！`,
+    '🎉 測試通過',
+    5
+  );
+}
