@@ -1,286 +1,2477 @@
-/**
- * 《For. 宇辰》像素風互動慶生卡片書 — GAS 後端 API
- * 功能：
- * 1. 一鍵自動初始化 Google 試算表結構
- * 2. doGet：讀取試算表文字，並自動將 Google Drive 的 GIF/照片/音檔轉為前端可直接播放的資料流
- * 3. doPost：接收宇辰用底片相機拍下的照片，自動存入 Google Drive 並寫入紀錄
- */
-
-// 選填：若想指定存照片的資料夾，請填入資料夾 ID；留空則會自動在雲端硬碟建立「宇辰生日卡片_現場拍照備份」資料夾
-const SAVE_FOLDER_ID = '';
-const DEFAULT_FOLDER_NAME = '宇辰生日卡片_現場拍照備份';
-
-/**
- * 開啟試算表時，在上方選單新增專用工具列
- */
-function onOpen() {
-  SpreadsheetApp.getUi()
-    .createMenu('🎂 生日卡片後台')
-    .addItem('1. 一鍵初始化試算表欄位', 'setupSpreadsheet')
-    .addItem('2. 測試資料讀取狀態', 'testGetOutput')
-    .addToUi();
-}
-
-/**
- * 【初次安裝必執行】自動建立三個工作表與所有設定欄位
- */
-function setupSpreadsheet() {
-  const ss = SpreadsheetApp.getActiveSpreadsheet();
-
-  // --- 1. 建立「卡片內容設定」 ---
-  let configSheet = ss.getSheetByName('卡片內容設定');
-  if (!configSheet) {
-    configSheet = ss.insertSheet('卡片內容設定');
-  } else {
-    configSheet.clear();
-  }
-
-  const configData = [
-    ['key (系統辨識碼-勿改)', '說明 (給你看的位置提示)', 'value (請在此填入文字，或貼上 Google Drive 檔案分享連結)'],
-    ['envelope_title', '信封封面稱呼', 'For. 宇辰'],
-    ['cover_photo_1', '第 0 頁：封面裝飾照 1 (Drive 連結)', ''],
-    ['cover_photo_2', '第 0 頁：封面裝飾照 2 (Drive 連結)', ''],
-    ['page1_gif', '第 1 頁：回憶動態 GIF 檔 (Drive 連結)', ''],
-    ['page1_text', '第 1 頁：打字機開場短語', '12 月 14 日，祝我們最棒的黃宇辰生日快樂！翻開這本只屬於你的像素小書吧。'],
-    ['page3_scratch_prize', '第 3 頁：銀漆刮刮樂底層獎項文字', '🎂 生日無敵兌換券：任何願望無條件實現一次！'],
-    ['page3_wheel_items', '第 3 頁：祝福轉盤選項 (請用 | 符號分隔)', '暴富爆棚|心想事成|天天開心|歐氣滿滿|健康平安|睡飽吃好'],
-    ['page3_pocket_note', '第 3 頁：秘密小口袋 VIP 票券文字', 'VIP PASS 1214：這是一張無限期有效的快樂通行證，新的一歲也要繼續閃閃發光！'],
-    ['page4_gacha_fortunes', '第 4 頁：像素扭蛋機籤詩 (可填多則，用 | 分隔)', 'SSR 生日大吉：今年所有好運都會自動向你靠攏！|SR 快樂滿格：每天都有值得大笑的小事發生！|UR 願望成真：你許下的生日願望通通都會實現！'],
-    ['page4_door_1', '第 4 頁：翻翻小門 1 (蛋糕圖示)', '秘密 1：認識你之後，生活多了超多好笑又難忘的回憶。'],
-    ['page4_door_2', '第 4 頁：翻翻小門 2 (星星圖示)', '秘密 2：謝謝你總是這麼真誠、溫暖又講義氣。'],
-    ['page4_door_3', '第 4 頁：翻翻小門 3 (愛心圖示)', '秘密 3：希望新的一歲你每天都能睡飽吃好、沒有煩惱。'],
-    ['page4_door_4', '第 4 頁：翻翻小門 4 (相機圖示)', '秘密 4：記得翻到第 6 頁，看看剛才拍下的底片顯影驚喜！'],
-    ['page6_letter', '第 6 頁：卡片主內文 (換行請在儲存格按 Alt+Enter)', '親愛的宇辰：\n\n生日快樂！轉眼間又迎來了屬於你的 12 月 14 日。\n謝謝你一直以來的陪伴與照顧，希望這張小小的像素卡片書能帶給你一點驚喜。\n\n祝你新的一歲，所有想做的事都能順利成真，每天都開開心心！'],
-    ['page7_marquee', '第 7 頁：封底電話大螢幕跑馬燈文字', '★ 黃宇辰生日快樂 ★ HAPPY BIRTHDAY 1214 ★'],
-    ['page7_audio', '第 7 頁：撥通 1214 播放的祝福音頻檔 (MP3/M4A Drive 連結)', '']
-  ];
-
-  configSheet.getRange(1, 1, configData.length, 3).setValues(configData);
-  configSheet.getRange(1, 1, 1, 3).setBackground('#ffd966').setFontWeight('bold');
-  configSheet.setFrozenRows(1);
-  configSheet.autoResizeColumns(1, 2);
-  configSheet.setColumnWidth(3, 450);
-
-  // --- 2. 建立「瀑布拉抽卡」 ---
-  let waterfallSheet = ss.getSheetByName('瀑布拉抽卡');
-  if (!waterfallSheet) {
-    waterfallSheet = ss.insertSheet('瀑布拉抽卡');
-  } else {
-    waterfallSheet.clear();
-  }
-
-  const waterfallData = [
-    ['order (順序)', 'photo_url (照片 Google Drive 分享連結)', 'back_text (點擊照片翻面後的背面文字)'],
-    [1, '', '第 1 張照片的背面故事：寫下這張照片的回憶吧！'],
-    [2, '', '第 2 張照片的背面故事：這天發生了什麼有趣的事呢？'],
-    [3, '', '第 3 張照片的背面故事：只有我們知道的小默契。'],
-    [4, '', '第 4 張照片的背面故事：每次看到這張都會忍不住笑出來。'],
-    [5, '', '第 5 張照片的背面故事：最後一張啦，繼續往後翻還有機關喔！']
-  ];
-
-  waterfallSheet.getRange(1, 1, waterfallData.length, 3).setValues(waterfallData);
-  waterfallSheet.getRange(1, 1, 1, 3).setBackground('#a4c2f4').setFontWeight('bold');
-  waterfallSheet.setFrozenRows(1);
-  waterfallSheet.setColumnWidth(2, 350);
-  waterfallSheet.setColumnWidth(3, 400);
-
-  // --- 3. 建立「拍照紀錄」 ---
-  let logSheet = ss.getSheetByName('拍照紀錄');
-  if (!logSheet) {
-    logSheet = ss.insertSheet('拍照紀錄');
-  }
-  if (logSheet.getLastRow() === 0) {
-    const logHeaders = [['拍攝時間', '照片檔名', 'Google Drive 照片連結']];
-    logSheet.getRange(1, 1, 1, 3).setValues(logHeaders);
-    logSheet.getRange(1, 1, 1, 3).setBackground('#b6d7a8').setFontWeight('bold');
-    logSheet.setFrozenRows(1);
-    logSheet.setColumnWidths(1, 3, 250);
-  }
-
-  // 若有預設空白的「工作表1」，則將其移除保持整潔
-  const defaultSheet = ss.getSheetByName('工作表1');
-  if (defaultSheet && ss.getSheets().length > 1) {
-    ss.deleteSheet(defaultSheet);
-  }
-
-  SpreadsheetApp.getActiveSpreadsheet().toast('三個工作表與欄位皆已建立完成！', '✅ 初始化成功', 5);
-}
-
-/**
- * GET API：提供前端網頁讀取所有卡片文案與媒體素材
- */
-function doGet(e) {
-  try {
-    const ss = SpreadsheetApp.getActiveSpreadsheet();
-
-    // 1. 讀取「卡片內容設定」
-    const configSheet = ss.getSheetByName('卡片內容設定');
-    const configRows = configSheet.getDataRange().getValues();
-    const config = {};
-
-    for (let i = 1; i < configRows.length; i++) {
-      const key = String(configRows[i][0]).trim();
-      const rawVal = String(configRows[i][2]).trim();
-      if (!key) continue;
-      config[key] = resolveMediaValue(rawVal);
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>For. 宇辰｜1214 像素慶生卡片書</title>
+  <!-- 載入繁體中文開源像素字體 (Cubic 11 俐方體) 與英數像素字體 -->
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=DotGothic16&family=Press+Start+2P&display=swap" rel="stylesheet">
+  <style>
+    @font-face {
+      font-family: 'Cubic11';
+      src: url('https://cdn.jsdelivr.net/gh/ACh-K/Cubic-11@main/fonts/web/Cubic_11.woff2') format('woff2');
+      font-display: swap;
     }
 
-    // 2. 讀取「瀑布拉抽卡」
-    const waterfallSheet = ss.getSheetByName('瀑布拉抽卡');
-    const waterfallRows = waterfallSheet.getDataRange().getValues();
-    const waterfall = [];
+    :root {
+      --bg-desk: #3d281e;
+      --bg-desk-grid: #4a3125;
+      --paper-cream: #fff8e7;
+      --paper-dark: #f0e2c4;
+      --ink-black: #1e1e24;
+      --kodak-yellow: #ffd100;
+      --kodak-red: #e62325;
+      --kodak-black: #222228;
+      --pixel-blue: #4a90e2;
+      --pixel-green: #4cd964;
+      --pixel-pink: #ff6b8b;
+      --lcd-bg: #8bac0f;
+      --lcd-dark: #0f380f;
+      --font-px: 'Cubic11', 'DotGothic16', monospace;
+      --font-en: 'Press Start 2P', 'Cubic11', monospace;
+    }
 
-    for (let i = 1; i < waterfallRows.length; i++) {
-      const order = waterfallRows[i][0];
-      const photoUrl = String(waterfallRows[i][1]).trim();
-      const backText = String(waterfallRows[i][2]).trim();
-      waterfall.push({
-        order: order,
-        photo: resolveMediaValue(photoUrl),
-        backText: backText
+    * {
+      box-sizing: border-box;
+      -webkit-tap-highlight-color: transparent;
+      user-select: none;
+    }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background-color: var(--bg-desk);
+      background-image:
+        linear-gradient(90deg, var(--bg-desk-grid) 2px, transparent 2px),
+        linear-gradient(var(--bg-desk-grid) 2px, transparent 2px);
+      background-size: 32px 32px;
+      font-family: var(--font-px);
+      color: var(--ink-black);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    img, canvas {
+      image-rendering: pixelated;
+    }
+
+    /* 像素邊框與硬陰影工具類 */
+    .px-box {
+      border: 4px solid var(--ink-black);
+      box-shadow: 6px 6px 0px rgba(0, 0, 0, 0.35);
+    }
+
+    .px-btn {
+      font-family: var(--font-px);
+      background: #fff;
+      color: var(--ink-black);
+      border: 3px solid var(--ink-black);
+      box-shadow: 3px 3px 0 var(--ink-black);
+      padding: 8px 14px;
+      font-size: 15px;
+      cursor: pointer;
+      transition: transform 0.08s, box-shadow 0.08s;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+    }
+
+    .px-btn:active {
+      transform: translate(3px, 3px);
+      box-shadow: 0 0 0 var(--ink-black);
+    }
+
+    .px-btn-yellow { background: var(--kodak-yellow); }
+    .px-btn-red { background: var(--kodak-red); color: #fff; }
+    .px-btn-green { background: var(--pixel-green); }
+
+    /* 主舞台容器：手機滿版直式，平板/桌機置中直式卡片比例 */
+    #app-stage {
+      position: relative;
+      width: 100%;
+      height: 100%;
+      max-width: 440px;
+      max-height: 820px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      padding: 12px;
+    }
+
+    @media (min-width: 768px) {
+      #app-stage {
+        height: 92vh;
+        border: 6px solid #261710;
+        border-radius: 8px;
+        background: radial-gradient(circle at center, #5c3d2e 0%, #362218 100%);
+        box-shadow: 0 20px 50px rgba(0,0,0,0.65);
+        padding: 20px;
+      }
+    }
+
+    /* ==================== 載入畫面 ==================== */
+    #loading-screen {
+      position: absolute;
+      inset: 0;
+      background: var(--ink-black);
+      color: var(--kodak-yellow);
+      z-index: 999;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 18px;
+      padding: 24px;
+      text-align: center;
+    }
+
+    .loader-bar {
+      width: 240px;
+      height: 24px;
+      border: 3px solid var(--kodak-yellow);
+      padding: 3px;
+    }
+
+    .loader-fill {
+      height: 100%;
+      width: 10%;
+      background: var(--kodak-red);
+      transition: width 0.3s steps(8);
+    }
+
+    /* ==================== 階段 0：直式 Kodak 底片相機 ==================== */
+    #camera-stage {
+      width: 100%;
+      height: 100%;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      position: relative;
+    }
+
+    .kodak-body {
+      position: relative;
+      width: 300px;
+      height: 490px;
+      background: var(--kodak-yellow);
+      border: 5px solid var(--ink-black);
+      box-shadow: 8px 8px 0 rgba(0,0,0,0.45);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      padding: 16px;
+      z-index: 10;
+    }
+
+    /* 相機頂部黑握把與快門 */
+    .kodak-top-grip {
+      position: absolute;
+      top: 0;
+      left: 0;
+      right: 0;
+      height: 68px;
+      background: var(--kodak-black);
+      border-bottom: 4px solid var(--ink-black);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 18px;
+    }
+
+    .kodak-brand {
+      background: var(--kodak-yellow);
+      color: var(--kodak-red);
+      font-family: var(--font-en);
+      font-size: 13px;
+      font-weight: bold;
+      padding: 4px 8px;
+      border: 2px solid var(--kodak-red);
+    }
+
+    /* 閃光燈窗 */
+    .kodak-flash-box {
+      width: 68px;
+      height: 42px;
+      background: repeating-linear-gradient(90deg, #dce6f2 0px, #dce6f2 4px, #9eb3cc 4px, #9eb3cc 8px);
+      border: 3px solid #555;
+      box-shadow: inset 0 0 8px #fff;
+      position: relative;
+    }
+
+    .kodak-flash-box.charged {
+      box-shadow: 0 0 16px #fff799, inset 0 0 10px #fff;
+    }
+
+    /* 觀景窗 / 即時鏡頭區 */
+    .kodak-viewfinder-wrap {
+      margin-top: 66px;
+      width: 236px;
+      height: 270px;
+      background: var(--kodak-black);
+      border: 5px solid var(--ink-black);
+      padding: 10px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      position: relative;
+    }
+
+    .viewfinder-screen {
+      width: 100%;
+      height: 215px;
+      background: #111;
+      border: 3px solid #444;
+      position: relative;
+      overflow: hidden;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    #camera-video, #camera-fallback-canvas {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      transform: scaleX(-1); /* 自拍鏡像 */
+    }
+
+    .viewfinder-crosshair {
+      position: absolute;
+      inset: 14px;
+      border: 2px dashed rgba(255, 209, 0, 0.65);
+      pointer-events: none;
+    }
+
+    .viewfinder-badge {
+      position: absolute;
+      top: 6px;
+      left: 8px;
+      background: rgba(0,0,0,0.7);
+      color: var(--kodak-yellow);
+      font-size: 11px;
+      padding: 2px 6px;
+    }
+
+    /* 切換相簿上傳的小按鈕 */
+    .alt-upload-btn {
+      position: absolute;
+      bottom: 6px;
+      right: 6px;
+      background: rgba(30,30,36,0.85);
+      color: #fff;
+      border: 2px solid var(--kodak-yellow);
+      font-family: var(--font-px);
+      font-size: 11px;
+      padding: 3px 6px;
+      cursor: pointer;
+      z-index: 5;
+    }
+
+    /* 底部紅色色塊與快門按鈕區 */
+    .kodak-bottom-red {
+      position: absolute;
+      bottom: 0;
+      left: 0;
+      right: 0;
+      height: 112px;
+      background: var(--kodak-red);
+      border-top: 4px solid var(--ink-black);
+      display: flex;
+      align-items: center;
+      justify-content: space-around;
+      padding: 0 16px;
+    }
+
+    .flash-charge-btn {
+      width: 44px;
+      height: 44px;
+      border-radius: 50%;
+      background: var(--kodak-yellow);
+      border: 3px solid var(--ink-black);
+      font-size: 20px;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      box-shadow: 3px 3px 0 var(--ink-black);
+    }
+
+    .flash-charge-btn.active {
+      background: #fff;
+      box-shadow: 0 0 15px var(--kodak-yellow);
+    }
+
+    .shutter-btn {
+      width: 74px;
+      height: 74px;
+      background: #e0e0e0;
+      border: 5px solid var(--ink-black);
+      box-shadow: 4px 4px 0 var(--ink-black);
+      cursor: pointer;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      font-family: var(--font-px);
+      font-size: 13px;
+      font-weight: bold;
+    }
+
+    .shutter-btn:active {
+      transform: translate(3px, 3px);
+      box-shadow: 1px 1px 0 var(--ink-black);
+    }
+
+    .film-counter-box {
+      background: var(--ink-black);
+      color: var(--kodak-yellow);
+      padding: 4px 8px;
+      font-family: var(--font-en);
+      font-size: 11px;
+      border: 2px solid #fff;
+    }
+
+    /* 全螢幕閃光燈特效 */
+    #flash-overlay {
+      position: fixed;
+      inset: 0;
+      background: #fff;
+      opacity: 0;
+      pointer-events: none;
+      z-index: 2000;
+    }
+
+    @keyframes cameraFlash {
+      0% { opacity: 1; }
+      30% { opacity: 0.95; }
+      100% { opacity: 0; }
+    }
+
+    .do-flash {
+      animation: cameraFlash 0.75s ease-out forwards;
+    }
+
+    /* 吐出的未顯影黑底片 */
+    #undeveloped-film {
+      position: absolute;
+      width: 140px;
+      height: 175px;
+      background: #141a17;
+      border: 6px solid #f4f1ea;
+      border-bottom-width: 22px;
+      box-shadow: 4px 4px 0 rgba(0,0,0,0.4);
+      z-index: 15;
+      display: none;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      color: #3b4d44;
+      font-size: 12px;
+      text-align: center;
+    }
+
+    /* ==================== 信封待機與拆封 ==================== */
+    #envelope-stage {
+      position: absolute;
+      inset: 0;
+      display: none;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      z-index: 30;
+    }
+
+    .pixel-envelope {
+      position: relative;
+      width: 310px;
+      height: 210px;
+      background: #d9a76a;
+      border: 5px solid var(--ink-black);
+      box-shadow: 8px 8px 0 rgba(0,0,0,0.45);
+      cursor: pointer;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      transition: transform 0.3s;
+    }
+
+    .pixel-envelope.idle-float {
+      animation: floatEnv 2s ease-in-out infinite;
+    }
+
+    @keyframes floatEnv {
+      0%, 100% { transform: translateY(0); }
+      50% { transform: translateY(-8px); }
+    }
+
+    /* 信封上蓋 */
+    .envelope-flap {
+      position: absolute;
+      top: 0;
+      left: 0;
+      right: 0;
+      height: 105px;
+      background: #c69052;
+      border-bottom: 4px solid var(--ink-black);
+      clip-path: polygon(0 0, 100% 0, 50% 100%);
+      transform-origin: top center;
+      transition: transform 0.6s ease;
+      z-index: 4;
+    }
+
+    .pixel-envelope.open .envelope-flap {
+      transform: rotateX(180deg);
+      z-index: 1;
+    }
+
+    .wax-seal {
+      position: absolute;
+      top: 78px;
+      width: 46px;
+      height: 46px;
+      background: var(--kodak-red);
+      border: 4px solid var(--ink-black);
+      color: var(--kodak-yellow);
+      font-family: var(--font-en);
+      font-size: 9px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      z-index: 5;
+      box-shadow: 2px 2px 0 var(--ink-black);
+      transition: opacity 0.3s;
+    }
+
+    .pixel-envelope.open .wax-seal {
+      opacity: 0;
+    }
+
+    .envelope-label {
+      margin-top: 62px;
+      background: var(--paper-cream);
+      border: 3px solid var(--ink-black);
+      padding: 8px 20px;
+      font-size: 22px;
+      font-weight: bold;
+      z-index: 3;
+      box-shadow: 3px 3px 0 rgba(0,0,0,0.2);
+    }
+
+    .blink-hint {
+      margin-top: 22px;
+      background: var(--ink-black);
+      color: var(--kodak-yellow);
+      padding: 8px 16px;
+      border: 3px solid var(--kodak-yellow);
+      font-size: 15px;
+      animation: blinkText 1.1s steps(2) infinite;
+    }
+
+    @keyframes blinkText {
+      0%, 100% { opacity: 1; }
+      50% { opacity: 0.35; }
+    }
+
+    /* ==================== 8 頁立體卡片書主體 ==================== */
+    #book-stage {
+      display: none;
+      width: 100%;
+      height: 100%;
+      flex-direction: column;
+      justify-content: space-between;
+    }
+
+    .book-viewport {
+      position: relative;
+      width: 100%;
+      flex: 1;
+      perspective: 1400px;
+      margin-bottom: 10px;
+    }
+
+    .book-page {
+      position: absolute;
+      inset: 0;
+      background-color: var(--paper-cream);
+      background-image: radial-gradient(#dfd2b5 1px, transparent 1px);
+      background-size: 12px 12px;
+      border: 5px solid var(--ink-black);
+      box-shadow: 6px 6px 0 rgba(0, 0, 0, 0.4), inset -6px 0 0 #dfd2b5;
+      transform-origin: left center;
+      transition: transform 0.65s cubic-bezier(0.645, 0.045, 0.355, 1);
+      backface-visibility: hidden;
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      pointer-events: none;
+    }
+
+    .book-page.active {
+      transform: rotateY(0deg);
+      pointer-events: auto;
+    }
+
+    .book-page.flipped {
+      transform: rotateY(-180deg);
+      pointer-events: none;
+    }
+
+    .page-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      border-bottom: 3px dashed var(--ink-black);
+      padding-bottom: 6px;
+      margin-bottom: 10px;
+      font-size: 14px;
+      font-weight: bold;
+    }
+
+    .page-tag {
+      background: var(--ink-black);
+      color: var(--kodak-yellow);
+      padding: 2px 8px;
+      font-size: 12px;
+    }
+
+    /* 底部翻頁導覽列 */
+    .book-nav {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      background: var(--ink-black);
+      border: 3px solid var(--kodak-yellow);
+      padding: 8px 10px;
+      gap: 8px;
+    }
+
+    .page-indicator {
+      color: var(--kodak-yellow);
+      font-family: var(--font-en);
+      font-size: 12px;
+    }
+
+    /* ==================== 第 0 頁：卡片書封面 ==================== */
+    .cover-page {
+      background-color: #2b3a4a;
+      background-image:
+        linear-gradient(45deg, #324457 25%, transparent 25%),
+        linear-gradient(-45deg, #324457 25%, transparent 25%),
+        linear-gradient(45deg, transparent 75%, #324457 75%),
+        linear-gradient(-45deg, transparent 75%, #324457 75%);
+      background-size: 24px 24px;
+      color: #fff;
+      align-items: center;
+      justify-content: space-between;
+      text-align: center;
+    }
+
+    .cover-title-banner {
+      background: var(--kodak-yellow);
+      color: var(--ink-black);
+      border: 4px solid var(--ink-black);
+      padding: 10px 18px;
+      box-shadow: 5px 5px 0 var(--kodak-red);
+      margin-top: 8px;
+    }
+
+    .cover-collage {
+      position: relative;
+      width: 100%;
+      height: 290px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .polaroid-mini {
+      position: absolute;
+      width: 148px;
+      background: #fff;
+      padding: 8px 8px 22px 8px;
+      border: 3px solid var(--ink-black);
+      box-shadow: 4px 4px 0 rgba(0,0,0,0.4);
+      color: var(--ink-black);
+      font-size: 11px;
+    }
+
+    .polaroid-mini img {
+      width: 100%;
+      height: 120px;
+      object-fit: cover;
+      border: 2px solid var(--ink-black);
+      background: #eee;
+    }
+
+    .washi-tape {
+      position: absolute;
+      top: -10px;
+      left: 50%;
+      transform: translateX(-50%);
+      width: 54px;
+      height: 16px;
+      background: rgba(255, 107, 139, 0.85);
+      border: 2px solid var(--ink-black);
+    }
+
+    .p-left { transform: rotate(-7deg) translate(-52px, -12px); z-index: 2; }
+    .p-right { transform: rotate(6deg) translate(54px, 24px); z-index: 3; }
+
+    .pixel-sticker-badge {
+      position: absolute;
+      bottom: 8px;
+      left: 22px;
+      background: var(--kodak-red);
+      color: #fff;
+      border: 3px solid var(--ink-black);
+      padding: 6px 10px;
+      font-family: var(--font-en);
+      font-size: 11px;
+      transform: rotate(-10deg);
+      z-index: 4;
+      box-shadow: 3px 3px 0 var(--ink-black);
+    }
+
+    /* ==================== 第 1 頁：GIF 與打字機短語 ==================== */
+    .gif-frame {
+      width: 100%;
+      height: 250px;
+      background: #fff;
+      border: 4px solid var(--ink-black);
+      padding: 10px 10px 26px 10px;
+      box-shadow: 4px 4px 0 rgba(0,0,0,0.2);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+    }
+
+    .gif-frame img {
+      width: 100%;
+      height: 195px;
+      object-fit: cover;
+      border: 3px solid var(--ink-black);
+      background: #222;
+    }
+
+    .typewriter-box {
+      margin-top: 14px;
+      flex: 1;
+      background: #fff;
+      border: 3px solid var(--ink-black);
+      padding: 14px;
+      font-size: 16px;
+      line-height: 1.7;
+      overflow-y: auto;
+      position: relative;
+      cursor: pointer;
+    }
+
+    /* ==================== 第 2 頁：直式瀑布拉抽卡 ==================== */
+    .waterfall-container {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: space-between;
+      padding: 4px 0;
+    }
+
+    .waterfall-stack {
+      position: relative;
+      width: 240px;
+      height: 310px;
+      margin-top: 18px;
+      perspective: 1000px;
+    }
+
+    /* 階梯式堆疊背板裝飾 */
+    .wf-step-bg {
+      position: absolute;
+      left: 8px;
+      right: 8px;
+      height: 260px;
+      background: #e6d5b8;
+      border: 3px solid var(--ink-black);
+    }
+    .wf-step-1 { top: -18px; background: #ffd1dc; }
+    .wf-step-2 { top: -12px; background: #fff3b0; }
+    .wf-step-3 { top: -6px; background: #cdeac0; }
+
+    /* 主互動照片卡（支援雙面翻轉） */
+    .wf-card-flipper {
+      position: relative;
+      width: 100%;
+      height: 270px;
+      transform-style: preserve-3d;
+      transition: transform 0.55s cubic-bezier(0.4, 0.2, 0.2, 1);
+      cursor: pointer;
+      z-index: 5;
+    }
+
+    .wf-card-flipper.is-flipped {
+      transform: rotateY(180deg);
+    }
+
+    .wf-card-flipper.pull-anim {
+      animation: waterfallSlide 0.35s ease;
+    }
+
+    @keyframes waterfallSlide {
+      0% { transform: translateY(0) scale(1); }
+      45% { transform: translateY(24px) scale(0.96); opacity: 0.7; }
+      100% { transform: translateY(0) scale(1); opacity: 1; }
+    }
+
+    .wf-face {
+      position: absolute;
+      inset: 0;
+      backface-visibility: hidden;
+      background: #fff;
+      border: 4px solid var(--ink-black);
+      box-shadow: 5px 5px 0 rgba(0,0,0,0.3);
+      padding: 10px;
+      display: flex;
+      flex-direction: column;
+    }
+
+    .wf-front img {
+      width: 100%;
+      height: 210px;
+      object-fit: cover;
+      border: 3px solid var(--ink-black);
+    }
+
+    .wf-front-footer {
+      margin-top: 8px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 12px;
+      font-weight: bold;
+    }
+
+    .wf-back {
+      transform: rotateY(180deg);
+      background: #fffdf5;
+      background-image: repeating-linear-gradient(transparent, transparent 27px, #d8cfc0 28px);
+      justify-content: space-between;
+      padding: 16px;
+    }
+
+    .wf-back-text {
+      font-size: 16px;
+      line-height: 28px;
+      overflow-y: auto;
+    }
+
+    /* 下方瀑布拉條 */
+    .waterfall-pull-tab {
+      width: 150px;
+      height: 54px;
+      background: var(--kodak-red);
+      color: #fff;
+      border: 4px solid var(--ink-black);
+      box-shadow: 4px 4px 0 var(--ink-black);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      font-size: 14px;
+      font-weight: bold;
+      cursor: grab;
+      touch-action: none;
+    }
+
+    .waterfall-pull-tab:active {
+      transform: translateY(5px);
+      box-shadow: 1px 1px 0 var(--ink-black);
+    }
+
+    /* ==================== 第 3 頁：刮刮樂 × 轉盤 × 秘密口袋 ==================== */
+    .p3-layout {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 10px;
+    }
+
+    /* 1. 刮刮樂 */
+    .scratch-box {
+      position: relative;
+      width: 100%;
+      height: 155px;
+      background: #fff3b0;
+      border: 4px solid var(--ink-black);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      padding: 12px;
+      text-align: center;
+    }
+
+    .scratch-prize-text {
+      font-size: 17px;
+      font-weight: bold;
+      color: var(--kodak-red);
+      line-height: 1.5;
+    }
+
+    #scratch-canvas {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      cursor: crosshair;
+      touch-action: none;
+      z-index: 3;
+    }
+
+    .p3-bottom-row {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+      flex: 1;
+    }
+
+    /* 2. 齒輪轉盤 */
+    .wheel-widget {
+      background: #e3f2fd;
+      border: 4px solid var(--ink-black);
+      padding: 10px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    .pixel-gear {
+      width: 96px;
+      height: 96px;
+      border-radius: 50%;
+      background: conic-gradient(
+        var(--kodak-yellow) 0deg 60deg,
+        #ff9f1c 60deg 120deg,
+        #ff6b8b 120deg 180deg,
+        #4cd964 180deg 240deg,
+        #4a90e2 240deg 300deg,
+        #b56576 300deg 360deg
+      );
+      border: 4px dashed var(--ink-black);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      transition: transform 0.6s cubic-bezier(0.2, 0.8, 0.3, 1);
+      cursor: pointer;
+    }
+
+    .gear-center-window {
+      width: 68px;
+      height: 36px;
+      background: #fff;
+      border: 3px solid var(--ink-black);
+      font-size: 13px;
+      font-weight: bold;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      text-align: center;
+    }
+
+    /* 3. 秘密小口袋 */
+    .pocket-widget {
+      position: relative;
+      background: #fce4ec;
+      border: 4px solid var(--ink-black);
+      padding: 10px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: flex-end;
+      overflow: hidden;
+    }
+
+    .vip-ticket {
+      position: absolute;
+      bottom: 42px;
+      width: 112px;
+      height: 115px;
+      background: var(--kodak-yellow);
+      border: 3px solid var(--ink-black);
+      padding: 6px;
+      font-size: 11px;
+      line-height: 1.35;
+      transition: transform 0.45s cubic-bezier(0.34, 1.56, 0.64, 1);
+      cursor: pointer;
+      z-index: 2;
+    }
+
+    .vip-ticket.pulled {
+      transform: translateY(-48px) rotate(-3deg);
+      z-index: 6;
+      box-shadow: 4px 4px 0 rgba(0,0,0,0.3);
+    }
+
+    .pocket-pouch {
+      position: relative;
+      width: 100%;
+      height: 68px;
+      background: #d9a76a;
+      border-top: 4px solid var(--ink-black);
+      z-index: 4;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 12px;
+      font-weight: bold;
+      cursor: pointer;
+    }
+
+    /* ==================== 第 4 頁：扭蛋機 × 四格翻翻門 ==================== */
+    .p4-layout {
+      flex: 1;
+      display: grid;
+      grid-template-columns: 1fr 1.15fr;
+      gap: 10px;
+    }
+
+    /* 扭蛋機 */
+    .gacha-machine {
+      background: var(--kodak-red);
+      border: 4px solid var(--ink-black);
+      padding: 8px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    .gacha-globe {
+      width: 100%;
+      height: 145px;
+      background: #e0f7fa;
+      border: 4px solid var(--ink-black);
+      position: relative;
+      overflow: hidden;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: flex-end;
+      justify-content: center;
+      gap: 4px;
+      padding: 6px;
+    }
+
+    .mini-ball {
+      width: 28px;
+      height: 28px;
+      border-radius: 50%;
+      border: 3px solid var(--ink-black);
+    }
+
+    .gacha-crank {
+      width: 54px;
+      height: 54px;
+      border-radius: 50%;
+      background: #fff;
+      border: 4px solid var(--ink-black);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 12px;
+      font-weight: bold;
+      cursor: pointer;
+      transition: transform 0.5s;
+    }
+
+    .gacha-slot {
+      width: 80px;
+      height: 46px;
+      background: #111;
+      border: 3px solid var(--ink-black);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .dropped-capsule {
+      width: 34px;
+      height: 34px;
+      border-radius: 50%;
+      background: linear-gradient(180deg, var(--kodak-yellow) 50%, #fff 50%);
+      border: 3px solid var(--ink-black);
+      cursor: pointer;
+      animation: bounceBall 0.6s infinite alternate;
+    }
+
+    @keyframes bounceBall {
+      from { transform: translateY(0); }
+      to { transform: translateY(-4px); }
+    }
+
+    /* 四格翻翻門 */
+    .doors-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      grid-template-rows: 1fr 1fr;
+      gap: 8px;
+    }
+
+    .flap-cell {
+      position: relative;
+      background: #fff;
+      border: 3px solid var(--ink-black);
+      padding: 8px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 12px;
+      line-height: 1.4;
+      perspective: 600px;
+    }
+
+    .flap-door {
+      position: absolute;
+      inset: -3px;
+      background: var(--kodak-yellow);
+      border: 3px solid var(--ink-black);
+      transform-origin: left center;
+      transition: transform 0.5s ease;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      font-size: 24px;
+      cursor: pointer;
+      z-index: 3;
+    }
+
+    .flap-door span {
+      font-size: 11px;
+      margin-top: 4px;
+      font-weight: bold;
+    }
+
+    .flap-cell.opened .flap-door {
+      transform: rotateY(-135deg);
+    }
+
+    /* 扭蛋籤詩彈窗 */
+    #gacha-modal {
+      position: absolute;
+      inset: 20px;
+      background: #fffef0;
+      border: 5px solid var(--ink-black);
+      box-shadow: 8px 8px 0 rgba(0,0,0,0.5);
+      z-index: 50;
+      display: none;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+      text-align: center;
+      gap: 14px;
+    }
+
+    /* ==================== 第 5 頁：立體彈跳蛋糕 × 吹蠟燭 ==================== */
+    .cake-stage {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: space-between;
+      position: relative;
+      overflow: hidden;
+    }
+
+    .popup-cake-wrap {
+      margin-top: 28px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      transform: scaleY(0.2);
+      transform-origin: bottom center;
+      transition: transform 0.6s cubic-bezier(0.34, 1.56, 0.64, 1);
+    }
+
+    .book-page.active .popup-cake-wrap {
+      transform: scaleY(1);
+    }
+
+    .candles-row {
+      display: flex;
+      gap: 24px;
+      margin-bottom: -2px;
+    }
+
+    .pixel-candle {
+      width: 14px;
+      height: 44px;
+      background: repeating-linear-gradient(45deg, #fff 0px, #fff 5px, var(--kodak-red) 5px, var(--kodak-red) 10px);
+      border: 3px solid var(--ink-black);
+      position: relative;
+    }
+
+    .candle-flame {
+      position: absolute;
+      top: -22px;
+      left: 50%;
+      transform: translateX(-50%);
+      width: 14px;
+      height: 18px;
+      background: var(--kodak-yellow);
+      border: 2px solid #ff6b00;
+      box-shadow: 0 0 12px var(--kodak-yellow);
+      animation: flicker 0.25s infinite alternate;
+    }
+
+    .candle-flame.out {
+      display: none;
+    }
+
+    @keyframes flicker {
+      from { transform: translateX(-50%) scale(0.95) rotate(-4deg); }
+      to { transform: translateX(-50%) scale(1.08) rotate(4deg); }
+    }
+
+    .cake-tier-top {
+      width: 140px;
+      height: 56px;
+      background: #ffb3c6;
+      border: 4px solid var(--ink-black);
+      border-top: 12px solid #fff;
+    }
+
+    .cake-tier-bottom {
+      width: 210px;
+      height: 72px;
+      background: #ffd166;
+      border: 4px solid var(--ink-black);
+      border-top: 14px solid #fff;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-family: var(--font-en);
+      font-size: 13px;
+    }
+
+    #confetti-canvas {
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+      z-index: 20;
+    }
+
+    /* ==================== 第 6 頁：卡片主內文 ＋ 已顯影照片 ==================== */
+    .letter-paper {
+      flex: 1;
+      background: #fff;
+      background-image: repeating-linear-gradient(transparent, transparent 25px, #e3d9c6 26px);
+      border: 3px solid var(--ink-black);
+      padding: 12px;
+      font-size: 15px;
+      line-height: 26px;
+      overflow-y: auto;
+      white-space: pre-wrap;
+      margin-bottom: 10px;
+    }
+
+    .developed-photo-row {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      background: #222;
+      border: 4px solid var(--ink-black);
+      padding: 10px;
+      color: #fff;
+    }
+
+    .developed-polaroid {
+      width: 112px;
+      height: 136px;
+      background: #f4f1ea;
+      padding: 6px 6px 18px 6px;
+      border: 3px solid var(--ink-black);
+      flex-shrink: 0;
+      cursor: pointer;
+    }
+
+    .developed-polaroid img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      filter: brightness(0.05);
+      transition: filter 2.4s ease;
+    }
+
+    .book-page.active .developed-polaroid img {
+      filter: brightness(1);
+    }
+
+    /* ==================== 第 7 頁（封底）：復古大螢幕電話 ==================== */
+    .retro-phone-body {
+      flex: 1;
+      background: #485460;
+      border: 5px solid var(--ink-black);
+      padding: 12px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 10px;
+    }
+
+    .phone-lcd-screen {
+      width: 100%;
+      height: 112px;
+      background: var(--lcd-bg);
+      color: var(--lcd-dark);
+      border: 5px solid var(--ink-black);
+      box-shadow: inset 4px 4px 0 rgba(15, 56, 15, 0.25);
+      padding: 8px 10px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      overflow: hidden;
+      position: relative;
+    }
+
+    .lcd-top-bar {
+      display: flex;
+      justify-content: space-between;
+      font-family: var(--font-en);
+      font-size: 10px;
+      border-bottom: 2px solid var(--lcd-dark);
+      padding-bottom: 4px;
+    }
+
+    .lcd-main-display {
+      font-family: var(--font-en);
+      font-size: 24px;
+      letter-spacing: 4px;
+      text-align: center;
+      margin: auto 0;
+    }
+
+    .lcd-marquee-wrap {
+      display: none;
+      width: 100%;
+      overflow: hidden;
+      white-space: nowrap;
+      font-size: 22px;
+      font-weight: bold;
+    }
+
+    .lcd-marquee-text {
+      display: inline-block;
+      padding-left: 100%;
+      animation: marqueeScroll 8s linear infinite;
+    }
+
+    @keyframes marqueeScroll {
+      0% { transform: translateX(0); }
+      100% { transform: translateX(-100%); }
+    }
+
+    .phone-sticky-note {
+      background: #fff59d;
+      border: 2px solid var(--ink-black);
+      padding: 4px 10px;
+      font-size: 13px;
+      text-align: center;
+      font-weight: bold;
+    }
+
+    .keypad-grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 8px;
+    }
+
+    .dial-key {
+      height: 46px;
+      background: #d2dae2;
+      border: 3px solid var(--ink-black);
+      box-shadow: 3px 3px 0 var(--ink-black);
+      font-family: var(--font-en);
+      font-size: 16px;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .dial-key:active {
+      transform: translate(3px, 3px);
+      box-shadow: 0 0 0 var(--ink-black);
+    }
+
+    .phone-action-row {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+    }
+  </style>
+</head>
+<body>
+
+  <!-- 全螢幕快門閃光層 -->
+  <div id="flash-overlay"></div>
+
+  <!-- 載入中暗房畫面 -->
+  <div id="loading-screen">
+    <div style="font-size: 20px;">📷 像素底片暗房準備中...</div>
+    <div class="loader-bar"><div class="loader-fill" id="loader-fill"></div></div>
+    <div id="loading-status" style="font-size: 13px; color: #ccc;">正在讀取「For. 宇辰」卡片素材</div>
+  </div>
+
+  <div id="app-stage">
+
+    <!-- ==================== 階段 0：Kodak 直式底片相機 ==================== -->
+    <section id="camera-stage">
+      <div class="kodak-body">
+        <div class="kodak-top-grip">
+          <span class="kodak-brand">Kodak</span>
+          <div class="kodak-flash-box" id="flash-window"></div>
+          <span class="film-counter-box">27 EXP</span>
+        </div>
+
+        <div class="kodak-viewfinder-wrap">
+          <div class="viewfinder-screen">
+            <video id="camera-video" autoplay playsinline muted></video>
+            <canvas id="camera-fallback-canvas" width="240" height="220" style="display:none;"></canvas>
+            <div class="viewfinder-crosshair"></div>
+            <span class="viewfinder-badge" id="cam-mode-badge">● LIVE VIEW</span>
+            <label class="alt-upload-btn" title="無鏡頭時可改用相簿選取">
+              📁 選照片
+              <input type="file" id="fallback-file-input" accept="image/*" style="display:none;" />
+            </label>
+          </div>
+          <div style="color:#ffd100; font-size:12px; margin-top:8px;">▲ 對準壽星按下快門拍一張吧！</div>
+        </div>
+
+        <div class="kodak-bottom-red">
+          <button class="flash-charge-btn" id="btn-flash-charge" title="閃光燈蓄電">⚡</button>
+          <button class="shutter-btn" id="btn-shutter">
+            <span style="font-size:20px;">📸</span>
+            <span>拍照</span>
+          </button>
+          <div style="color:#fff; font-size:11px; text-align:center;">FunSaver<br>800</div>
+        </div>
+      </div>
+
+      <!-- 吐出的黑底片 -->
+      <div id="undeveloped-film">
+        <div>🎞️</div>
+        <div style="margin-top:6px;">尚未顯影<br>暗房沖洗中...</div>
+      </div>
+    </section>
+
+    <!-- ==================== 信封待機與拆封 ==================== -->
+    <section id="envelope-stage">
+      <div class="pixel-envelope idle-float" id="pixel-envelope">
+        <div class="envelope-flap"></div>
+        <div class="wax-seal">1214</div>
+        <div class="envelope-label" id="envelope-title-text">For. 宇辰</div>
+      </div>
+      <div class="blink-hint">▼ 點擊信封拆開卡片書 ▼</div>
+    </section>
+
+    <!-- ==================== 8 頁立體卡片書主體 ==================== -->
+    <section id="book-stage">
+      <div class="book-viewport" id="book-viewport">
+
+        <!-- 第 0 頁：卡片書封面 -->
+        <article class="book-page cover-page active" data-page="0">
+          <div class="cover-title-banner">
+            <div style="font-family:var(--font-en); font-size:11px; color:var(--kodak-red);">HAPPY BIRTHDAY</div>
+            <div style="font-size:24px; font-weight:bold; margin-top:4px;" id="cover-main-title">For. 宇辰</div>
+          </div>
+
+          <div class="cover-collage">
+            <div class="polaroid-mini p-left">
+              <div class="washi-tape"></div>
+              <img id="cover-img-1" alt="封面照片1" />
+              <div style="margin-top:4px;">MEMORIES #01</div>
+            </div>
+            <div class="polaroid-mini p-right">
+              <div class="washi-tape" style="background:rgba(74,144,226,0.85);"></div>
+              <img id="cover-img-2" alt="封面照片2" />
+              <div style="margin-top:4px;">BEST DAY EVER</div>
+            </div>
+            <div class="pixel-sticker-badge">🎂 12 / 14</div>
+          </div>
+
+          <div style="background:rgba(0,0,0,0.65); padding:8px 14px; border:2px solid #fff; font-size:14px;">
+            👉 點擊右下角「下一頁」開始翻閱
+          </div>
+        </article>
+
+        <!-- 第 1 頁：動態 GIF 與開場短語 -->
+        <article class="book-page" data-page="1">
+          <div class="page-header">
+            <span>PAGE 01 · 動態回憶</span>
+            <span class="page-tag">GIF</span>
+          </div>
+          <div class="gif-frame">
+            <img id="page1-gif-img" alt="生日回憶GIF" />
+            <div style="margin-top:6px; font-size:12px; color:#666;">★ 12.14 SPECIAL EDITION ★</div>
+          </div>
+          <div class="typewriter-box" id="page1-typewriter" title="點擊顯示完整文字"></div>
+        </article>
+
+        <!-- 第 2 頁：直式瀑布拉抽卡 (5張 + 翻面) -->
+        <article class="book-page" data-page="2">
+          <div class="page-header">
+            <span>PAGE 02 · 瀑布拉抽卡</span>
+            <span class="page-tag" id="wf-counter-tag">1 / 5</span>
+          </div>
+          <div style="font-size:12px; text-align:center; color:#555;">
+            💡 點擊照片可<strong>翻面看文字</strong>，拉動下方拉條切換下一張
+          </div>
+          <div class="waterfall-container">
+            <div class="waterfall-stack">
+              <div class="wf-step-bg wf-step-1"></div>
+              <div class="wf-step-bg wf-step-2"></div>
+              <div class="wf-step-bg wf-step-3"></div>
+
+              <div class="wf-card-flipper" id="wf-card-flipper">
+                <div class="wf-face wf-front">
+                  <img id="wf-photo-img" alt="瀑布卡照片" />
+                  <div class="wf-front-footer">
+                    <span id="wf-photo-label">PHOTO #1</span>
+                    <span style="background:var(--kodak-yellow); padding:2px 6px; border:2px solid #000;">↻ 點擊翻背面</span>
+                  </div>
+                </div>
+                <div class="wf-face wf-back">
+                  <div style="font-size:12px; font-weight:bold; color:var(--kodak-red);">✎ 照片背面的悄悄話：</div>
+                  <div class="wf-back-text" id="wf-back-text"></div>
+                  <div style="font-size:12px; text-align:right; color:#666;">↻ 點擊翻回正面</div>
+                </div>
+              </div>
+            </div>
+
+            <div class="waterfall-pull-tab" id="wf-pull-tab">
+              <span>PULL ▼ 往下拉</span>
+              <span style="font-size:11px; font-weight:normal;">(或點按換張)</span>
+            </div>
+          </div>
+        </article>
+
+        <!-- 第 3 頁：機關 I (刮刮樂 × 祝福轉盤 × 秘密口袋) -->
+        <article class="book-page" data-page="3">
+          <div class="page-header">
+            <span>PAGE 03 · 幸運機關盒</span>
+            <span class="page-tag">PLAY</span>
+          </div>
+          <div class="p3-layout">
+            <!-- 1. 刮刮樂 -->
+            <div class="scratch-box" id="scratch-container">
+              <div style="font-size:12px; color:#666; margin-bottom:4px;">🎉 恭喜刮出專屬生日特權</div>
+              <div class="scratch-prize-text" id="scratch-prize-text"></div>
+              <canvas id="scratch-canvas"></canvas>
+            </div>
+
+            <div class="p3-bottom-row">
+              <!-- 2. 祝福轉盤 -->
+              <div class="wheel-widget">
+                <div style="font-size:13px; font-weight:bold;">🎡 祝福轉轉盤</div>
+                <div class="pixel-gear" id="pixel-gear">
+                  <div class="gear-center-window" id="gear-window">點我轉動</div>
+                </div>
+                <button class="px-btn px-btn-yellow" id="btn-spin-wheel" style="font-size:12px; padding:5px 10px;">轉一下</button>
+              </div>
+
+              <!-- 3. 秘密口袋 -->
+              <div class="pocket-widget" id="pocket-widget">
+                <div class="vip-ticket" id="vip-ticket">
+                  <div style="font-weight:bold; border-bottom:2px solid #000; margin-bottom:4px;">🎟️ VIP 小卡</div>
+                  <div id="pocket-note-text"></div>
+                </div>
+                <div class="pocket-pouch" id="pocket-pouch">▲ 點擊抽出小卡</div>
+              </div>
+            </div>
+          </div>
+        </article>
+
+        <!-- 第 4 頁：機關 II (像素扭蛋機 × 四格翻翻門) -->
+        <article class="book-page" data-page="4">
+          <div class="page-header">
+            <span>PAGE 04 · 扭蛋與小門扉</span>
+            <span class="page-tag">SURPRISE</span>
+          </div>
+          <div class="p4-layout">
+            <!-- 扭蛋機 -->
+            <div class="gacha-machine">
+              <div style="color:#fff; font-size:13px; font-weight:bold;">🔮 生日扭蛋機</div>
+              <div class="gacha-globe">
+                <div class="mini-ball" style="background:#ffd100;"></div>
+                <div class="mini-ball" style="background:#4cd964;"></div>
+                <div class="mini-ball" style="background:#4a90e2;"></div>
+                <div class="mini-ball" style="background:#ff6b8b;"></div>
+                <div class="mini-ball" style="background:#fff;"></div>
+              </div>
+              <div class="gacha-crank" id="gacha-crank">轉扭蛋</div>
+              <div class="gacha-slot" id="gacha-slot">
+                <span style="color:#666; font-size:11px;">取物口</span>
+              </div>
+            </div>
+
+            <!-- 四格翻翻門 -->
+            <div class="doors-grid">
+              <div class="flap-cell" data-door="1">
+                <div id="door-text-1"></div>
+                <div class="flap-door">🎂<span>點我掀開</span></div>
+              </div>
+              <div class="flap-cell" data-door="2">
+                <div id="door-text-2"></div>
+                <div class="flap-door" style="background:#a4c2f4;">⭐<span>點我掀開</span></div>
+              </div>
+              <div class="flap-cell" data-door="3">
+                <div id="door-text-3"></div>
+                <div class="flap-door" style="background:#ffb3c6;">💖<span>點我掀開</span></div>
+              </div>
+              <div class="flap-cell" data-door="4">
+                <div id="door-text-4"></div>
+                <div class="flap-door" style="background:#b6d7a8;">📷<span>點我掀開</span></div>
+              </div>
+            </div>
+          </div>
+
+          <!-- 扭蛋籤詩彈窗 -->
+          <div id="gacha-modal">
+            <div style="font-size:36px;">🐣✨</div>
+            <div style="font-size:18px; font-weight:bold; color:var(--kodak-red);">扭蛋開啟！獲得生日運勢籤</div>
+            <div id="gacha-fortune-result" style="font-size:15px; line-height:1.6;"></div>
+            <button class="px-btn px-btn-yellow" id="btn-close-gacha">收下好運</button>
+          </div>
+        </article>
+
+        <!-- 第 5 頁：機關 III (立體彈跳蛋糕 × 吹蠟燭) -->
+        <article class="book-page" data-page="5">
+          <div class="page-header">
+            <span>PAGE 05 · 立體許願蛋糕</span>
+            <span class="page-tag">WISH</span>
+          </div>
+          <div class="cake-stage">
+            <canvas id="confetti-canvas"></canvas>
+            <div style="text-align:center; font-size:14px; margin-top:4px;" id="wish-status-text">
+              閉上眼睛許個願，然後吹熄蠟燭吧！
+            </div>
+
+            <div class="popup-cake-wrap">
+              <div class="candles-row">
+                <div class="pixel-candle"><div class="candle-flame"></div></div>
+                <div class="pixel-candle"><div class="candle-flame"></div></div>
+                <div class="pixel-candle"><div class="candle-flame"></div></div>
+              </div>
+              <div class="cake-tier-top"></div>
+              <div class="cake-tier-bottom">12 · 14</div>
+            </div>
+
+            <div style="display:flex; flex-direction:column; gap:8px; width:100%; align-items:center; z-index:10;">
+              <button class="px-btn px-btn-yellow" id="btn-mic-blow">🎤 開啟麥克風吹氣</button>
+              <button class="px-btn" id="btn-hold-blow" style="font-size:13px;">💨 或長按這裡吹熄蠟燭</button>
+            </div>
+          </div>
+        </article>
+
+        <!-- 第 6 頁：卡片主內文 ＋ 已顯影底片照片 -->
+        <article class="book-page" data-page="6">
+          <div class="page-header">
+            <span>PAGE 06 · 給宇辰的一封信</span>
+            <span class="page-tag">LETTER</span>
+          </div>
+          <div class="letter-paper" id="page6-letter-text"></div>
+
+          <div class="developed-photo-row">
+            <div class="developed-polaroid" id="developed-photo-box" title="點擊檢視大圖">
+              <img id="developed-photo-img" alt="顯影底片照" />
+            </div>
+            <div style="flex:1; display:flex; flex-direction:column; gap:6px;">
+              <div style="color:var(--kodak-yellow); font-size:14px; font-weight:bold;">🎞️ 剛才拍的底片顯影啦！</div>
+              <div style="font-size:12px; color:#ddd; line-height:1.4;">專屬 26·12·14 底片濾鏡已沖洗完成，快存下來留念吧！</div>
+              <button class="px-btn px-btn-green" id="btn-save-photo" style="font-size:12px; padding:6px 10px; align-self:flex-start;">
+                💾 下載底片照
+              </button>
+            </div>
+          </div>
+        </article>
+
+        <!-- 第 7 頁（封底）：復古大螢幕按鍵電話 -->
+        <article class="book-page" data-page="7">
+          <div class="page-header">
+            <span>PAGE 07 · 封底神祕來電</span>
+            <span class="page-tag">CALL</span>
+          </div>
+          <div class="retro-phone-body">
+            <div class="phone-lcd-screen">
+              <div class="lcd-top-bar">
+                <span id="lcd-status-left">READY</span>
+                <span>12/14 LINE-1</span>
+              </div>
+              <div class="lcd-main-display" id="lcd-digits">_ _ _ _</div>
+              <div class="lcd-marquee-wrap" id="lcd-marquee-wrap">
+                <div class="lcd-marquee-text" id="lcd-marquee-text">★ 黃宇辰生日快樂 ★</div>
+              </div>
+            </div>
+
+            <div class="phone-sticky-note">📌 提示：請在鍵盤按下「1214」接通專屬電話</div>
+
+            <div class="keypad-grid" id="keypad-grid">
+              <button class="dial-key" data-key="1">1</button>
+              <button class="dial-key" data-key="2">2</button>
+              <button class="dial-key" data-key="3">3</button>
+              <button class="dial-key" data-key="4">4</button>
+              <button class="dial-key" data-key="5">5</button>
+              <button class="dial-key" data-key="6">6</button>
+              <button class="dial-key" data-key="7">7</button>
+              <button class="dial-key" data-key="8">8</button>
+              <button class="dial-key" data-key="9">9</button>
+              <button class="dial-key" data-key="*">*</button>
+              <button class="dial-key" data-key="0">0</button>
+              <button class="dial-key" data-key="#">#</button>
+            </div>
+
+            <div class="phone-action-row">
+              <button class="px-btn px-btn-red" id="btn-phone-clear">清除 / 掛斷</button>
+              <button class="px-btn px-btn-green" id="btn-phone-redial">重撥 1214</button>
+            </div>
+          </div>
+        </article>
+
+      </div>
+
+      <!-- 底部翻頁導覽列 -->
+      <nav class="book-nav">
+        <button class="px-btn" id="btn-prev-page" style="padding:6px 12px; font-size:13px;">◀ 上一頁</button>
+        <span class="page-indicator" id="page-indicator">0 / 7</span>
+        <button class="px-btn px-btn-yellow" id="btn-next-page" style="padding:6px 12px; font-size:13px;">下一頁 ▶</button>
+      </nav>
+    </section>
+
+  </div>
+
+  <!-- 隱藏音頻播放器（供第 7 頁電話使用） -->
+  <audio id="birthday-audio" preload="auto"></audio>
+
+  <script>
+    /**
+     * =========================================================================
+     * 【重要設定】請將你部署 GAS 取得的「網頁應用程式網址 (/exec)」貼在下方引號內
+     * =========================================================================
+     */
+    const GAS_API_URL = '請在這裡貼上你的_GAS_網頁應用程式_URL';
+
+    // ==================== 預設範例資料（當試算表尚未填入或離線測試時自動啟用） ====================
+    const DEFAULT_DATA = {
+      config: {
+        envelope_title: 'For. 宇辰',
+        cover_photo_1: createPixelPlaceholderSVG('#ffd166', '🎂', '12.14'),
+        cover_photo_2: createPixelPlaceholderSVG('#a4c2f4', '📷', 'MEMORIES'),
+        page1_gif: createPixelPlaceholderSVG('#ff6b8b', '🎉', 'HAPPY BIRTHDAY!'),
+        page1_text: '12 月 14 日，祝我們最棒的黃宇辰生日快樂！翻開這本只屬於你的像素小書，裡面藏了很多小機關喔～',
+        page3_scratch_prize: '🎂 生日無敵兌換券：任何願望無條件實現一次！',
+        page3_wheel_items: '暴富爆棚|心想事成|天天開心|歐氣滿滿|健康平安|睡飽吃好',
+        page3_pocket_note: 'VIP PASS 1214：這是一張無限期有效的快樂通行證，新的一歲也要繼續閃閃發光！',
+        page4_gacha_fortunes: 'SSR 生日大吉：今年所有好運都會自動向你靠攏！|SR 快樂滿格：每天都有值得大笑的小事發生！|UR 願望成真：你許下的生日願望通通都會實現！',
+        page4_door_1: '秘密 1：認識你之後，生活多了超多好笑又難忘的回憶。',
+        page4_door_2: '秘密 2：謝謝你總是這麼真誠、溫暖又講義氣。',
+        page4_door_3: '秘密 3：希望新的一歲你每天都能睡飽吃好、沒有煩惱。',
+        page4_door_4: '秘密 4：記得翻到第 6 頁，看看剛才拍下的底片顯影驚喜！',
+        page6_letter: '親愛的宇辰：\n\n生日快樂！轉眼間又迎來了屬於你的 12 月 14 日。\n謝謝你一直以來的陪伴，希望這張小小的像素卡片書能帶給你一點驚喜。\n\n祝你新的一歲，所有想做的事都能順利成真，每天都開開心心！',
+        page7_marquee: '★ 黃宇辰生日快樂 ★ HAPPY BIRTHDAY 1214 ★',
+        page7_audio: ''
+      },
+      waterfall: [
+        { order: 1, photo: createPixelPlaceholderSVG('#ffd1dc', '🌟', 'PHOTO 01'), backText: '第 1 張照片的背面故事：在試算表「瀑布拉抽卡」填入連結就能換成你們的合照！' },
+        { order: 2, photo: createPixelPlaceholderSVG('#fff3b0', '🍜', 'PHOTO 02'), backText: '第 2 張照片的背面故事：這天一起吃大餐笑得超開心！' },
+        { order: 3, photo: createPixelPlaceholderSVG('#cdeac0', '🚗', 'PHOTO 03'), backText: '第 3 張照片的背面故事：只有我們才懂的小默契。' },
+        { order: 4, photo: createPixelPlaceholderSVG('#a4c2f4', '🎮', 'PHOTO 04'), backText: '第 4 張照片的背面故事：每次看到這張都會忍不住笑出來。' },
+        { order: 5, photo: createPixelPlaceholderSVG('#e2cfea', '✨', 'PHOTO 05'), backText: '第 5 張照片的背面故事：最後一張啦，繼續往後翻還有更多機關喔！' }
+      ]
+    };
+
+    function createPixelPlaceholderSVG(bg, emoji, label) {
+      const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="300" height="260">
+        <rect width="100%" height="100%" fill="${bg}"/>
+        <rect x="12" y="12" width="276" height="236" fill="none" stroke="#1e1e24" stroke-width="6" stroke-dasharray="10 6"/>
+        <text x="50%" y="46%" dominant-baseline="middle" text-anchor="middle" font-size="64">${emoji}</text>
+        <text x="50%" y="76%" dominant-baseline="middle" text-anchor="middle" font-family="monospace" font-weight="bold" font-size="22" fill="#1e1e24">${label}</text>
+      </svg>`;
+      return 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
+    }
+
+    // ==================== Web Audio API 8-bit 音效引擎 ====================
+    const SoundFX = {
+      ctx: null,
+      init() {
+        if (!this.ctx) {
+          this.ctx = new (window.AudioContext || window.webkitAudioContext)();
+        }
+        if (this.ctx.state === 'suspended') {
+          this.ctx.resume();
+        }
+      },
+      playTone(freq, type = 'square', duration = 0.12, gainVal = 0.12) {
+        this.init();
+        const osc = this.ctx.createOscillator();
+        const gain = this.ctx.createGain();
+        osc.type = type;
+        osc.frequency.setValueAtTime(freq, this.ctx.currentTime);
+        gain.gain.setValueAtTime(gainVal, this.ctx.currentTime);
+        gain.gain.exponentialRampToValueAtTime(0.001, this.ctx.currentTime + duration);
+        osc.connect(gain);
+        gain.connect(this.ctx.destination);
+        osc.start();
+        osc.stop(this.ctx.currentTime + duration);
+      },
+      // 閃光燈電容充電高頻音
+      flashCharge() {
+        this.init();
+        const osc = this.ctx.createOscillator();
+        const gain = this.ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(600, this.ctx.currentTime);
+        osc.frequency.exponentialRampToValueAtTime(3400, this.ctx.currentTime + 0.85);
+        gain.gain.setValueAtTime(0.08, this.ctx.currentTime);
+        gain.gain.exponentialRampToValueAtTime(0.001, this.ctx.currentTime + 0.9);
+        osc.connect(gain);
+        gain.connect(this.ctx.destination);
+        osc.start();
+        osc.stop(this.ctx.currentTime + 0.9);
+      },
+      // 機械快門音效
+      shutter() {
+        this.init();
+        this.playTone(900, 'square', 0.05, 0.2);
+        setTimeout(() => this.playTone(420, 'sawtooth', 0.09, 0.2), 55);
+      },
+      // 紙張滑動 / 翻頁
+      paperSlide() {
+        this.playTone(320, 'triangle', 0.14, 0.12);
+      },
+      // 齒輪 / 扭蛋喀噠聲
+      clickRatchet() {
+        this.playTone(680, 'square', 0.04, 0.1);
+      },
+      // 刮刮樂沙沙聲
+      scratchNoise() {
+        this.playTone(180 + Math.random() * 140, 'sawtooth', 0.04, 0.04);
+      },
+      // 電話 DTMF 雙音多頻按鍵音
+      dtmf(key) {
+        const freqs = {
+          '1': [697, 1209], '2': [697, 1336], '3': [697, 1477],
+          '4': [770, 1209], '5': [770, 1336], '6': [770, 1477],
+          '7': [852, 1209], '8': [852, 1336], '9': [852, 1477],
+          '*': [941, 1209], '0': [941, 1336], '#': [941, 1477]
+        };
+        const pair = freqs[key] || [700, 1200];
+        this.playTone(pair[0], 'sine', 0.16, 0.12);
+        this.playTone(pair[1], 'sine', 0.16, 0.12);
+      },
+      // 電話接通嘟嘟聲
+      ringback(cb) {
+        this.playTone(440, 'sine', 0.45, 0.12);
+        this.playTone(480, 'sine', 0.45, 0.12);
+        setTimeout(() => {
+          this.playTone(440, 'sine', 0.45, 0.12);
+          this.playTone(480, 'sine', 0.45, 0.12);
+          setTimeout(cb, 600);
+        }, 650);
+      },
+      // 8-bit 生日快樂歌備援旋律（當試算表尚未上傳音檔時播放）
+      play8BitBirthdaySong(onEnd) {
+        const notes = [
+          [262, 0.25], [262, 0.25], [294, 0.5], [262, 0.5], [349, 0.5], [330, 1.0],
+          [262, 0.25], [262, 0.25], [294, 0.5], [262, 0.5], [392, 0.5], [349, 1.0],
+          [262, 0.25], [262, 0.25], [523, 0.5], [440, 0.5], [349, 0.5], [330, 0.5], [294, 0.8],
+          [466, 0.25], [466, 0.25], [440, 0.5], [349, 0.5], [392, 0.5], [349, 1.1]
+        ];
+        let delay = 0;
+        notes.forEach(([freq, dur]) => {
+          setTimeout(() => this.playTone(freq, 'square', dur * 0.88, 0.12), delay * 1000);
+          delay += dur * 0.65;
+        });
+        setTimeout(onEnd, delay * 1000 + 300);
+      }
+    };
+
+    // ==================== 全域狀態變數 ====================
+    let appData = JSON.parse(JSON.stringify(DEFAULT_DATA));
+    let cameraStream = null;
+    let uploadedFallbackImg = null;
+    let capturedFilmDataUrl = '';
+    let currentPage = 0;
+    const totalPages = 8; // 0 ~ 7
+
+    // ==================== 1. 初始化與 GAS 資料讀取 ====================
+    window.addEventListener('DOMContentLoaded', async () => {
+      const loaderFill = document.getElementById('loader-fill');
+      const loadingStatus = document.getElementById('loading-status');
+      loaderFill.style.width = '45%';
+
+      if (GAS_API_URL && GAS_API_URL.startsWith('http')) {
+        try {
+          loadingStatus.textContent = '正在連線試算表讀取文字、照片與音頻...';
+          const res = await fetch(GAS_API_URL);
+          const json = await res.json();
+          if (json.status === 'success') {
+            // 合併試算表資料（空白欄位保留預設範例）
+            Object.keys(json.config || {}).forEach(k => {
+              if (json.config[k]) appData.config[k] = json.config[k];
+            });
+            if (json.waterfall && json.waterfall.length > 0) {
+              json.waterfall.forEach((item, idx) => {
+                if (!appData.waterfall[idx]) appData.waterfall[idx] = {};
+                if (item.photo) appData.waterfall[idx].photo = item.photo;
+                if (item.backText) appData.waterfall[idx].backText = item.backText;
+              });
+            }
+          }
+        } catch (err) {
+          console.warn('GAS 讀取失敗，改用內建範例資料：', err);
+        }
+      }
+
+      loaderFill.style.width = '100%';
+      bindAppDataToDOM();
+      await initCamera();
+
+      setTimeout(() => {
+        document.getElementById('loading-screen').style.display = 'none';
+      }, 400);
+    });
+
+    function bindAppDataToDOM() {
+      const c = appData.config;
+      document.getElementById('envelope-title-text').textContent = c.envelope_title;
+      document.getElementById('cover-main-title').textContent = c.envelope_title;
+      document.getElementById('cover-img-1').src = c.cover_photo_1;
+      document.getElementById('cover-img-2').src = c.cover_photo_2;
+      document.getElementById('page1-gif-img').src = c.page1_gif;
+      document.getElementById('scratch-prize-text').textContent = c.page3_scratch_prize;
+      document.getElementById('pocket-note-text').textContent = c.page3_pocket_note;
+      document.getElementById('door-text-1').textContent = c.page4_door_1;
+      document.getElementById('door-text-2').textContent = c.page4_door_2;
+      document.getElementById('door-text-3').textContent = c.page4_door_3;
+      document.getElementById('door-text-4').textContent = c.page4_door_4;
+      document.getElementById('page6-letter-text').textContent = c.page6_letter;
+      document.getElementById('lcd-marquee-text').textContent = c.page7_marquee;
+
+      if (c.page7_audio) {
+        document.getElementById('birthday-audio').src = c.page7_audio;
+      }
+
+      renderWaterfallCard(0, false);
+    }
+
+    // ==================== 2. 階段 0：Kodak 底片相機與信封動畫 ====================
+    async function initCamera() {
+      const video = document.getElementById('camera-video');
+      const fallbackCanvas = document.getElementById('camera-fallback-canvas');
+      const badge = document.getElementById('cam-mode-badge');
+
+      try {
+        cameraStream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: 'user', width: { ideal: 480 }, height: { ideal: 640 } },
+          audio: false
+        });
+        video.srcObject = cameraStream;
+      } catch (err) {
+        // 若無鏡頭或拒絕權限，繪製可愛像素相機待機畫面並可隨時從相簿選照
+        video.style.display = 'none';
+        fallbackCanvas.style.display = 'block';
+        badge.textContent = '● PIXEL CAM';
+        drawFallbackViewfinder(fallbackCanvas);
+      }
+
+      // 允許從相簿選取照片替代即時鏡頭
+      document.getElementById('fallback-file-input').addEventListener('change', (e) => {
+        const file = e.target.files[0];
+        if (!file) return;
+        const reader = new FileReader();
+        reader.onload = (ev) => {
+          const img = new Image();
+          img.onload = () => {
+            uploadedFallbackImg = img;
+            video.style.display = 'none';
+            fallbackCanvas.style.display = 'block';
+            fallbackCanvas.style.transform = 'none';
+            const ctx = fallbackCanvas.getContext('2d');
+            ctx.drawImage(img, 0, 0, fallbackCanvas.width, fallbackCanvas.height);
+            badge.textContent = '● PHOTO READY';
+          };
+          img.src = ev.target.result;
+        };
+        reader.readAsDataURL(file);
       });
     }
 
-    // 依 order 欄位排序確保順序正確
-    waterfall.sort((a, b) => Number(a.order) - Number(b.order));
-
-    const payload = {
-      status: 'success',
-      updatedAt: new Date().toISOString(),
-      config: config,
-      waterfall: waterfall
-    };
-
-    return ContentService
-      .createTextOutput(JSON.stringify(payload))
-      .setMimeType(ContentService.MimeType.JSON);
-
-  } catch (err) {
-    return ContentService
-      .createTextOutput(JSON.stringify({
-        status: 'error',
-        message: err.toString()
-      }))
-      .setMimeType(ContentService.MimeType.JSON);
-  }
-}
-
-/**
- * POST API：接收前端傳來的底片相機拍照 Base64，存入 Drive 並寫入試算表
- */
-function doPost(e) {
-  try {
-    if (!e || !e.postData || !e.postData.contents) {
-      throw new Error('未收到有效的傳送資料');
+    function drawFallbackViewfinder(canvas) {
+      const ctx = canvas.getContext('2d');
+      ctx.fillStyle = '#1e272e';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.fillStyle = '#ffd100';
+      ctx.font = 'bold 16px monospace';
+      ctx.textAlign = 'center';
+      ctx.fillText('🎂 HAPPY BIRTHDAY 🎂', canvas.width / 2, 85);
+      ctx.fillStyle = '#ffffff';
+      ctx.font = '13px monospace';
+      ctx.fillText('按下快門拍下紀念照', canvas.width / 2, 120);
+      ctx.fillText('(或點右下角選取相簿)', canvas.width / 2, 145);
     }
 
-    const data = JSON.parse(e.postData.contents);
-    if (!data.imageBase64) {
-      throw new Error('缺少 imageBase64 照片資料');
-    }
+    // 閃光燈充電按鈕
+    document.getElementById('btn-flash-charge').addEventListener('click', function () {
+      this.classList.toggle('active');
+      document.getElementById('flash-window').classList.toggle('charged');
+      SoundFX.flashCharge();
+    });
 
-    // 解析 Data URI (例：data:image/jpeg;base64,/9j/4AAQ...)
-    let mimeType = 'image/jpeg';
-    let base64String = data.imageBase64;
+    // 快門拍照流程
+    document.getElementById('btn-shutter').addEventListener('click', () => {
+      SoundFX.shutter();
+      const flash = document.getElementById('flash-overlay');
+      flash.classList.remove('do-flash');
+      void flash.offsetWidth;
+      flash.classList.add('do-flash');
 
-    if (base64String.includes(',')) {
-      const parts = base64String.split(',');
-      const mimeMatch = parts[0].match(/:(.*?);/);
-      if (mimeMatch && mimeMatch[1]) {
-        mimeType = mimeMatch[1];
+      // 產生底片濾鏡成品照（供第 6 頁顯影 + 背景上傳 GAS）
+      capturedFilmDataUrl = processFilmPhoto();
+      document.getElementById('developed-photo-img').src = capturedFilmDataUrl;
+      uploadPhotoToGAS(capturedFilmDataUrl);
+
+      // 關閉鏡頭串流省電
+      if (cameraStream) {
+        cameraStream.getTracks().forEach(t => t.stop());
       }
-      base64String = parts[1];
+
+      // 顯示吐出的全黑未顯影底片 -> 飛入信封動畫
+      const film = document.getElementById('undeveloped-film');
+      film.style.display = 'flex';
+      film.style.top = '58%';
+      film.style.transition = 'transform 0.9s ease-out';
+      requestAnimationFrame(() => {
+        film.style.transform = 'translateY(115px)';
+      });
+
+      setTimeout(() => {
+        // 隱藏相機，滑入打開的信封
+        document.getElementById('camera-stage').style.display = 'none';
+        const envStage = document.getElementById('envelope-stage');
+        const env = document.getElementById('pixel-envelope');
+        envStage.style.display = 'flex';
+        env.classList.remove('idle-float');
+        env.classList.add('open');
+
+        // 黑底片飛入信封內
+        film.style.transition = 'all 0.75s cubic-bezier(0.5, 0, 0.2, 1)';
+        film.style.top = '38%';
+        film.style.transform = 'scale(0.45) translateY(30px)';
+        film.style.opacity = '0';
+
+        setTimeout(() => {
+          film.style.display = 'none';
+          SoundFX.paperSlide();
+          env.classList.remove('open'); // 信封闔上
+          setTimeout(() => {
+            env.classList.add('idle-float');
+          }, 550);
+        }, 750);
+      }, 1250);
+    });
+
+    // 套用 Kodak 復古底片色調、漏光與 26 12 14 日期戳記
+    function processFilmPhoto() {
+      const off = document.createElement('canvas');
+      off.width = 360;
+      off.height = 440;
+      const ctx = off.getContext('2d');
+
+      const video = document.getElementById('camera-video');
+      if (uploadedFallbackImg) {
+        ctx.drawImage(uploadedFallbackImg, 0, 0, off.width, off.height);
+      } else if (video && video.videoWidth > 0) {
+        ctx.save();
+        ctx.translate(off.width, 0);
+        ctx.scale(-1, 1);
+        ctx.drawImage(video, 0, 0, off.width, off.height);
+        ctx.restore();
+      } else {
+        ctx.fillStyle = '#2c3e50';
+        ctx.fillRect(0, 0, off.width, off.height);
+        ctx.fillStyle = '#ffd100';
+        ctx.font = 'bold 28px monospace';
+        ctx.textAlign = 'center';
+        ctx.fillText('🎂 12.14 🎂', off.width / 2, 190);
+        ctx.fillStyle = '#fff';
+        ctx.font = '20px monospace';
+        ctx.fillText('FOR. 宇辰', off.width / 2, 240);
+      }
+
+      // 暖色懷舊底片疊層
+      ctx.fillStyle = 'rgba(255, 195, 110, 0.16)';
+      ctx.fillRect(0, 0, off.width, off.height);
+
+      // 右側經典底片橘紅漏光效果
+      const leak = ctx.createLinearGradient(off.width * 0.78, 0, off.width, 0);
+      leak.addColorStop(0, 'rgba(255, 80, 0, 0)');
+      leak.addColorStop(1, 'rgba(255, 65, 0, 0.42)');
+      ctx.fillStyle = leak;
+      ctx.fillRect(0, 0, off.width, off.height);
+
+      // 右下角經典底片橘紅色日期戳記
+      ctx.font = 'bold 22px monospace';
+      ctx.fillStyle = '#ff5722';
+      ctx.shadowColor = 'rgba(255, 87, 34, 0.8)';
+      ctx.shadowBlur = 6;
+      ctx.textAlign = 'right';
+      ctx.fillText("'26 12 14", off.width - 18, off.height - 18);
+
+      return off.toDataURL('image/jpeg', 0.85);
     }
 
-    const timestamp = Utilities.formatDate(new Date(), 'Asia/Taipei', 'yyyy-MM-dd_HH-mm-ss');
-    const ext = mimeType.includes('png') ? 'png' : 'jpg';
-    const fileName = `Yuchen_1214_Film_${timestamp}.${ext}`;
-
-    // 取得或自動建立目標資料夾
-    const folder = getTargetFolder();
-    const blob = Utilities.newBlob(Utilities.base64Decode(base64String), mimeType, fileName);
-    const file = folder.createFile(blob);
-
-    // 嘗試開啟連結檢視權限（若受組織網域限制則自動略過不影響存檔）
-    try {
-      file.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
-    } catch (shareErr) {
-      Logger.log('權限設定略過: ' + shareErr.toString());
+    // 背景將照片 POST 回傳給 GAS 存入 Google Drive
+    function uploadPhotoToGAS(base64Img) {
+      if (!GAS_API_URL || !GAS_API_URL.startsWith('http')) return;
+      fetch(GAS_API_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: JSON.stringify({ imageBase64: base64Img })
+      }).catch(err => console.warn('背景照片備份略過：', err));
     }
 
-    const fileUrl = file.getUrl();
+    // 點擊信封拆封 -> 進入第 0 頁卡片書
+    document.getElementById('pixel-envelope').addEventListener('click', function () {
+      SoundFX.paperSlide();
+      this.classList.remove('idle-float');
+      this.classList.add('open');
+      setTimeout(() => {
+        document.getElementById('envelope-stage').style.display = 'none';
+        document.getElementById('book-stage').style.display = 'flex';
+        goToPage(0);
+      }, 650);
+    });
 
-    // 寫入「拍照紀錄」工作表
-    const ss = SpreadsheetApp.getActiveSpreadsheet();
-    const logSheet = ss.getSheetByName('拍照紀錄');
-    logSheet.appendRow([timestamp, fileName, fileUrl]);
+    // ==================== 3. 8 頁 3D 翻書導覽控制 ====================
+    const pages = Array.from(document.querySelectorAll('.book-page'));
+    let typewriterTimer = null;
 
-    return ContentService
-      .createTextOutput(JSON.stringify({
-        status: 'success',
-        fileName: fileName,
-        fileUrl: fileUrl
-      }))
-      .setMimeType(ContentService.MimeType.JSON);
+    function goToPage(targetIdx) {
+      if (targetIdx < 0 || targetIdx >= totalPages) return;
+      if (targetIdx !== currentPage) SoundFX.paperSlide();
+      currentPage = targetIdx;
 
-  } catch (err) {
-    return ContentService
-      .createTextOutput(JSON.stringify({
-        status: 'error',
-        message: err.toString()
-      }))
-      .setMimeType(ContentService.MimeType.JSON);
-  }
-}
+      pages.forEach((p, idx) => {
+        p.classList.remove('active', 'flipped');
+        if (idx < currentPage) {
+          p.classList.add('flipped');
+          p.style.zIndex = idx + 1;
+        } else if (idx === currentPage) {
+          p.classList.add('active');
+          p.style.zIndex = 30;
+        } else {
+          p.style.zIndex = 20 - idx;
+        }
+      });
 
-/**
- * 輔助函式：自動偵測 Google Drive 分享連結並轉換為 Base64 Data URI
- */
-function resolveMediaValue(val) {
-  if (!val) return '';
+      document.getElementById('page-indicator').textContent = `${currentPage} / ${totalPages - 1}`;
+      document.getElementById('btn-prev-page').disabled = currentPage === 0;
+      document.getElementById('btn-next-page').disabled = currentPage === totalPages - 1;
 
-  // 支援 /file/d/ID/view 或 ?id=ID 兩種常見 Drive 分享連結格式
-  const driveMatch = val.match(/\/d\/([a-zA-Z0-9_-]+)/) || val.match(/[?&]id=([a-zA-Z0-9_-]+)/);
-  if (driveMatch && driveMatch[1]) {
-    try {
-      const file = DriveApp.getFileById(driveMatch[1]);
-      const blob = file.getBlob();
-      const base64 = Utilities.base64Encode(blob.getBytes());
-      return `data:${blob.getContentType()};base64,${base64}`;
-    } catch (e) {
-      Logger.log('無法讀取 Drive 檔案 ID: ' + driveMatch[1] + ' | 錯誤: ' + e.toString());
-      return val;
+      // 特定頁面進入時的初始化觸發
+      if (currentPage === 1) startTypewriter();
+      if (currentPage === 3) initScratchCanvas();
     }
-  }
-  return val;
-}
 
-/**
- * 輔助函式：取得指定的儲存資料夾，若未設定則自動建立
- */
-function getTargetFolder() {
-  if (SAVE_FOLDER_ID && SAVE_FOLDER_ID.trim() !== '') {
-    return DriveApp.getFolderById(SAVE_FOLDER_ID.trim());
-  }
-  const folders = DriveApp.getFoldersByName(DEFAULT_FOLDER_NAME);
-  if (folders.hasNext()) {
-    return folders.next();
-  }
-  return DriveApp.createFolder(DEFAULT_FOLDER_NAME);
-}
+    document.getElementById('btn-prev-page').addEventListener('click', () => goToPage(currentPage - 1));
+    document.getElementById('btn-next-page').addEventListener('click', () => goToPage(currentPage + 1));
 
-/**
- * 測試函式：可在編輯器直接執行，確認試算表資料是否正常讀取
- */
-function testGetOutput() {
-  const output = doGet({});
-  const json = JSON.parse(output.getContent());
-  Logger.log('讀取狀態: ' + json.status);
-  Logger.log('設定欄位數量: ' + Object.keys(json.config || {}).length);
-  Logger.log('瀑布卡數量: ' + (json.waterfall || []).length);
-  SpreadsheetApp.getActiveSpreadsheet().toast(
-    `成功讀取 ${Object.keys(json.config).length} 項設定與 ${json.waterfall.length} 張瀑布卡！`,
-    '🎉 測試通過',
-    5
-  );
-}
+    // 鍵盤左右鍵翻頁支援（電腦版）
+    window.addEventListener('keydown', (e) => {
+      if (document.getElementById('book-stage').style.display !== 'flex') return;
+      if (e.key === 'ArrowRight') goToPage(currentPage + 1);
+      if (e.key === 'ArrowLeft') goToPage(currentPage - 1);
+    });
+
+    // ==================== 4. 第 1 頁：打字機效果 ====================
+    function startTypewriter() {
+      const box = document.getElementById('page1-typewriter');
+      const fullText = appData.config.page1_text || '';
+      clearInterval(typewriterTimer);
+      box.textContent = '';
+      let i = 0;
+
+      typewriterTimer = setInterval(() => {
+        if (i < fullText.length) {
+          box.textContent += fullText[i];
+          if (i % 3 === 0) SoundFX.clickRatchet();
+          i++;
+        } else {
+          clearInterval(typewriterTimer);
+        }
+      }, 65);
+
+      box.onclick = () => {
+        clearInterval(typewriterTimer);
+        box.textContent = fullText;
+      };
+    }
+
+    // ==================== 5. 第 2 頁：直式瀑布拉抽卡 ====================
+    let wfIndex = 0;
+    let wfFlipped = false;
+
+    function renderWaterfallCard(index, animate = true) {
+      const list = appData.waterfall;
+      const item = list[index % list.length];
+      const flipper = document.getElementById('wf-card-flipper');
+
+      wfFlipped = false;
+      flipper.classList.remove('is-flipped');
+
+      if (animate) {
+        flipper.classList.remove('pull-anim');
+        void flipper.offsetWidth;
+        flipper.classList.add('pull-anim');
+      }
+
+      document.getElementById('wf-photo-img').src = item.photo;
+      document.getElementById('wf-photo-label').textContent = `PHOTO #${index + 1}`;
+      document.getElementById('wf-back-text').textContent = item.backText;
+      document.getElementById('wf-counter-tag').textContent = `${index + 1} / ${list.length}`;
+    }
+
+    // 點擊照片本體翻轉正背面
+    document.getElementById('wf-card-flipper').addEventListener('click', function () {
+      SoundFX.paperSlide();
+      wfFlipped = !wfFlipped;
+      this.classList.toggle('is-flipped', wfFlipped);
+    });
+
+    // 拉動或點擊下方拉條切換下一張
+    const pullTab = document.getElementById('wf-pull-tab');
+    let pullStartY = 0;
+
+    function advanceWaterfall() {
+      SoundFX.paperSlide();
+      wfIndex = (wfIndex + 1) % appData.waterfall.length;
+      renderWaterfallCard(wfIndex, true);
+    }
+
+    pullTab.addEventListener('pointerdown', (e) => {
+      pullStartY = e.clientY;
+    });
+
+    pullTab.addEventListener('pointerup', (e) => {
+      const deltaY = e.clientY - pullStartY;
+      // 輕按 (<10px) 或向下滑動 (>=10px) 皆觸發切換
+      if (deltaY >= -5) {
+        advanceWaterfall();
+      }
+    });
+
+    // ==================== 6. 第 3 頁：刮刮樂 × 轉盤 × 秘密口袋 ====================
+    let scratchInitialized = false;
+
+    function initScratchCanvas() {
+      if (scratchInitialized) return;
+      const container = document.getElementById('scratch-container');
+      const canvas = document.getElementById('scratch-canvas');
+      const rect = container.getBoundingClientRect();
+      if (rect.width === 0) return;
+
+      canvas.width = rect.width;
+      canvas.height = rect.height;
+      const ctx = canvas.getContext('2d');
+
+      // 繪製銀灰色像素塗層
+      ctx.fillStyle = '#b8c0c8';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.fillStyle = '#9aa3ad';
+      for (let y = 0; y < canvas.height; y += 8) {
+        for (let x = (y % 16 === 0 ? 0 : 8); x < canvas.width; x += 16) {
+          ctx.fillRect(x, y, 4, 4);
+        }
+      }
+      ctx.fillStyle = '#1e1e24';
+      ctx.font = 'bold 16px monospace';
+      ctx.textAlign = 'center';
+      ctx.fillText('🪙 用手指刮開銀漆領取驚喜 🪙', canvas.width / 2, canvas.height / 2 + 5);
+
+      let isDrawing = false;
+      function scratchAt(clientX, clientY) {
+        const r = canvas.getBoundingClientRect();
+        const x = clientX - r.left;
+        const y = clientY - r.top;
+        ctx.globalCompositeOperation = 'destination-out';
+        ctx.beginPath();
+        ctx.arc(x, y, 22, 0, Math.PI * 2);
+        ctx.fill();
+        SoundFX.scratchNoise();
+      }
+
+      canvas.addEventListener('pointerdown', (e) => { isDrawing = true; scratchAt(e.clientX, e.clientY); });
+      canvas.addEventListener('pointermove', (e) => { if (isDrawing) scratchAt(e.clientX, e.clientY); });
+      window.addEventListener('pointerup', () => { isDrawing = false; });
+
+      scratchInitialized = true;
+    }
+
+    // 祝福轉盤
+    let wheelAngle = 0;
+    let wheelIdx = 0;
+    function spinWheel() {
+      const items = (appData.config.page3_wheel_items || '天天開心|心想事成').split('|').map(s => s.trim()).filter(Boolean);
+      wheelAngle += 240 + Math.floor(Math.random() * 180);
+      wheelIdx = (wheelIdx + 1) % items.length;
+      SoundFX.clickRatchet();
+      setTimeout(() => SoundFX.clickRatchet(), 150);
+      setTimeout(() => SoundFX.clickRatchet(), 320);
+
+      document.getElementById('pixel-gear').style.transform = `rotate(${wheelAngle}deg)`;
+      const win = document.getElementById('gear-window');
+      win.style.transform = `rotate(${-wheelAngle}deg)`;
+      win.textContent = items[wheelIdx];
+    }
+    document.getElementById('btn-spin-wheel').addEventListener('click', spinWheel);
+    document.getElementById('pixel-gear').addEventListener('click', spinWheel);
+
+    // 秘密口袋 VIP 小卡抽拉
+    function togglePocketTicket() {
+      SoundFX.paperSlide();
+      document.getElementById('vip-ticket').classList.toggle('pulled');
+    }
+    document.getElementById('pocket-pouch').addEventListener('click', togglePocketTicket);
+    document.getElementById('vip-ticket').addEventListener('click', togglePocketTicket);
+
+    // ==================== 7. 第 4 頁：扭蛋機 × 四格翻翻門 ====================
+    let gachaIndex = 0;
+    document.getElementById('gacha-crank').addEventListener('click', function () {
+      SoundFX.clickRatchet();
+      setTimeout(() => SoundFX.clickRatchet(), 180);
+      this.style.transform = 'rotate(360deg)';
+      setTimeout(() => { this.style.transform = 'rotate(0deg)'; }, 520);
+
+      const slot = document.getElementById('gacha-slot');
+      slot.innerHTML = '<div class="dropped-capsule" id="active-capsule" title="點擊開啟扭蛋"></div>';
+
+      document.getElementById('active-capsule').addEventListener('click', () => {
+        SoundFX.playTone(880, 'square', 0.15, 0.15);
+        const fortunes = (appData.config.page4_gacha_fortunes || '生日大吉！').split('|').map(s => s.trim()).filter(Boolean);
+        const picked = fortunes[gachaIndex % fortunes.length];
+        gachaIndex++;
+        document.getElementById('gacha-fortune-result').textContent = picked;
+        document.getElementById('gacha-modal').style.display = 'flex';
+      });
+    });
+
+    document.getElementById('btn-close-gacha').addEventListener('click', () => {
+      document.getElementById('gacha-modal').style.display = 'none';
+    });
+
+    // 四格翻翻門
+    document.querySelectorAll('.flap-cell').forEach(cell => {
+      cell.addEventListener('click', () => {
+        SoundFX.paperSlide();
+        cell.classList.toggle('opened');
+      });
+    });
+
+    // ==================== 8. 第 5 頁：立體彈跳蛋糕 × 吹蠟燭 ====================
+    let candlesBlown = false;
+    let holdTimer = null;
+
+    function blowOutCandles() {
+      if (candlesBlown) return;
+      candlesBlown = true;
+      document.querySelectorAll('.candle-flame').forEach(f => f.classList.add('out'));
+      document.getElementById('wish-status-text').innerHTML = '🎉 <strong>願望成真！黃宇辰生日快樂！</strong> 🎉';
+      SoundFX.playTone(523, 'square', 0.15, 0.15);
+      setTimeout(() => SoundFX.playTone(659, 'square', 0.15, 0.15), 140);
+      setTimeout(() => SoundFX.playTone(784, 'square', 0.35, 0.15), 280);
+      launchPixelConfetti();
+    }
+
+    // 長按按鈕吹熄蠟燭備案
+    const holdBtn = document.getElementById('btn-hold-blow');
+    holdBtn.addEventListener('pointerdown', () => {
+      holdBtn.textContent = '🌬️ 呼——吹氣中...';
+      holdTimer = setTimeout(blowOutCandles, 700);
+    });
+    holdBtn.addEventListener('pointerup', () => {
+      clearTimeout(holdTimer);
+      if (!candlesBlown) holdBtn.textContent = '💨 或長按這裡吹熄蠟燭';
+    });
+
+    // 麥克風吹氣音量偵測
+    document.getElementById('btn-mic-blow').addEventListener('click', async function () {
+      try {
+        const micStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        this.textContent = '🎤 請對著手機/電腦吹一口氣！';
+        const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        const source = audioCtx.createMediaStreamSource(micStream);
+        const analyser = audioCtx.createAnalyser();
+        analyser.fftSize = 256;
+        source.connect(analyser);
+        const dataArray = new Uint8Array(analyser.frequencyBinCount);
+
+        const checkBlow = () => {
+          if (candlesBlown) {
+            micStream.getTracks().forEach(t => t.stop());
+            return;
+          }
+          analyser.getByteFrequencyData(dataArray);
+          const avg = dataArray.reduce((a, b) => a + b, 0) / dataArray.length;
+          if (avg > 48) {
+            micStream.getTracks().forEach(t => t.stop());
+            blowOutCandles();
+            return;
+          }
+          requestAnimationFrame(checkBlow);
+        };
+        checkBlow();
+      } catch (err) {
+        this.textContent = '⚠️ 無法開啟麥克風，請用下方長按吹氣';
+      }
+    });
+
+    function launchPixelConfetti() {
+      const canvas = document.getElementById('confetti-canvas');
+      const parent = canvas.parentElement;
+      canvas.width = parent.clientWidth;
+      canvas.height = parent.clientHeight;
+      const ctx = canvas.getContext('2d');
+      const colors = ['#ffd100', '#e62325', '#4cd964', '#4a90e2', '#ff6b8b'];
+      const pieces = Array.from({ length: 65 }, () => ({
+        x: Math.random() * canvas.width,
+        y: -20 - Math.random() * 150,
+        size: 8 + Math.floor(Math.random() * 6),
+        vy: 2 + Math.random() * 3.5,
+        vx: (Math.random() - 0.5) * 2,
+        color: colors[Math.floor(Math.random() * colors.length)]
+      }));
+
+      function frame() {
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+        pieces.forEach(p => {
+          p.y += p.vy;
+          p.x += p.vx;
+          if (p.y > canvas.height) p.y = -10;
+          ctx.fillStyle = p.color;
+          ctx.fillRect(p.x, p.y, p.size, p.size);
+        });
+        requestAnimationFrame(frame);
+      }
+      frame();
+    }
+
+    // ==================== 9. 第 6 頁：下載底片照 ====================
+    document.getElementById('btn-save-photo').addEventListener('click', () => {
+      if (!capturedFilmDataUrl) return;
+      const link = document.createElement('a');
+      link.download = 'Yuchen_1214_Birthday_Film.jpg';
+      link.href = capturedFilmDataUrl;
+      link.click();
+    });
+
+    // ==================== 10. 第 7 頁（封底）：復古電話 1214 撥號與跑馬燈 ====================
+    let dialedBuffer = '';
+    let isCallActive = false;
+    const birthdayAudio = document.getElementById('birthday-audio');
+
+    function updatePhoneScreen() {
+      const digitsEl = document.getElementById('lcd-digits');
+      const padded = dialedBuffer.padEnd(4, '_').split('').join(' ');
+      digitsEl.textContent = padded;
+    }
+
+    document.querySelectorAll('.dial-key').forEach(btn => {
+      btn.addEventListener('click', () => {
+        if (isCallActive) return;
+        const k = btn.dataset.key;
+        SoundFX.dtmf(k);
+
+        if (dialedBuffer.length >= 4) dialedBuffer = '';
+        dialedBuffer += k;
+        updatePhoneScreen();
+
+        if (dialedBuffer === '1214') {
+          startBirthdayCall();
+        } else if (dialedBuffer.length === 4) {
+          document.getElementById('lcd-status-left').textContent = 'WRONG NUM';
+          setTimeout(() => {
+            dialedBuffer = '';
+            document.getElementById('lcd-status-left').textContent = 'READY';
+            updatePhoneScreen();
+          }, 700);
+        }
+      });
+    });
+
+    function startBirthdayCall() {
+      if (isCallActive) return;
+      isCallActive = true;
+      document.getElementById('lcd-status-left').textContent = 'DIALING...';
+
+      SoundFX.ringback(() => {
+        document.getElementById('lcd-status-left').textContent = 'CONNECTED ♪';
+        document.getElementById('lcd-digits').style.display = 'none';
+        document.getElementById('lcd-marquee-wrap').style.display = 'block';
+
+        if (birthdayAudio.src && birthdayAudio.src.startsWith('data:')) {
+          birthdayAudio.currentTime = 0;
+          birthdayAudio.play().catch(() => {
+            SoundFX.play8BitBirthdaySong(endBirthdayCall);
+          });
+          birthdayAudio.onended = endBirthdayCall;
+        } else {
+          // 若試算表尚未放入 MP3，播放內建 8-bit 生日快樂旋律並於結束後自動掛斷
+          SoundFX.play8BitBirthdaySong(endBirthdayCall);
+        }
+      });
+    }
+
+    function endBirthdayCall() {
+      birthdayAudio.pause();
+      birthdayAudio.currentTime = 0;
+      SoundFX.playTone(220, 'square', 0.18, 0.15); // 掛斷喀嚓聲
+      isCallActive = false;
+      dialedBuffer = '';
+      document.getElementById('lcd-status-left').textContent = 'CALL ENDED · 1214';
+      document.getElementById('lcd-marquee-wrap').style.display = 'none';
+      document.getElementById('lcd-digits').style.display = 'block';
+      document.getElementById('lcd-digits').textContent = 'BYE 1214';
+    }
+
+    document.getElementById('btn-phone-clear').addEventListener('click', () => {
+      if (isCallActive) {
+        endBirthdayCall();
+      } else {
+        dialedBuffer = '';
+        document.getElementById('lcd-status-left').textContent = 'READY';
+        updatePhoneScreen();
+      }
+    });
+
+    document.getElementById('btn-phone-redial').addEventListener('click', () => {
+      if (isCallActive) return;
+      dialedBuffer = '1214';
+      updatePhoneScreen();
+      startBirthdayCall();
+    });
+  </script>
+</body>
+</html>
